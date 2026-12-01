@@ -5,6 +5,7 @@ import { buildPagination, buildPaginationMeta } from '../../helper/utils/queryBu
 import { Expense } from '../expense/expense.model.js';
 import { asObjectId } from '../savingsAccount/savingsAccount.service.js';
 import { getSavingsCashflow, calculateAvailableMoney } from '../savingsEntry/savingsCashflow.js';
+import { getLoanCashflow } from '../loan/loanCashflow.js';
 
 const buildOwnerScope = (userId) => ({
   $or: [{ createdBy: userId }, { createdBy: null }],
@@ -111,16 +112,18 @@ const getAll = async (userId, query) => {
   if (month >= 1 && month <= 12 && Number.isInteger(year)) {
     const range = { start: new Date(year, month - 1, 1), end: new Date(year, month, 1) };
     const owner = { $or: [{ createdBy: asObjectId(userId) }, { createdBy: null }] };
-    const [incomeRows, expenseRows, cashflow] = await Promise.all([
+    const [incomeRows, expenseRows, cashflow, loanCashflow] = await Promise.all([
       Income.aggregate([{ $match: { ...owner, month, year } }, { $group: { _id: null, total: { $sum: '$amount' } } }]),
       Expense.aggregate([{ $match: { ...owner, date: { $gte: range.start, $lt: range.end } } }, { $group: { _id: null, total: { $sum: '$amount' } } }]),
       getSavingsCashflow(userId, range),
+      getLoanCashflow(userId, range),
     ]);
     const income = incomeRows[0]?.total || 0;
     meta.monthlySummary = {
       grossIncome: income,
       incomeAfterSavings: income - cashflow.deposits + cashflow.withdrawals,
-      availableMoney: calculateAvailableMoney(income, expenseRows[0]?.total || 0, cashflow),
+      loanCashflow,
+      availableMoney: calculateAvailableMoney(income, expenseRows[0]?.total || 0, cashflow, loanCashflow),
     };
   }
   return { items, meta };

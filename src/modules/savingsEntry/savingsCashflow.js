@@ -18,5 +18,7 @@ export const getSavingsCashflow = async (userId, range = null) => summarizeSavin
 
 // Expenses already include purchases funded by savings. Add those back here
 // because the money left the available balance when it was deposited.
-export const calculateAvailableMoney = (income, expenses, cashflow) =>
-  income - expenses - cashflow.deposits + cashflow.withdrawals + cashflow.spending;
+export const calculateAvailableMoney = (income, expenses, cashflow, loanCashflow = 0) =>
+  (Math.round(income * 100) - Math.round(expenses * 100) - Math.round(cashflow.deposits * 100)
+    + Math.round(cashflow.withdrawals * 100) + Math.round(cashflow.spending * 100)
+    + Math.round(loanCashflow * 100)) / 100;

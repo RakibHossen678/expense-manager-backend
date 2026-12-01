@@ -10,6 +10,7 @@ import savingsAccountRoutes from '../modules/savingsAccount/savingsAccount.route
 import savingsGoalRoutes from '../modules/savingsGoal/savingsGoal.route.js';
 import savingsEntryRoutes from '../modules/savingsEntry/savingsEntry.route.js';
 import { requireAuth } from '../middlewares/auth.js';
+import loanRoutes from '../modules/loan/loan.route.js';
 
 const router = Router();
 
@@ -33,5 +34,6 @@ router.use('/reports', reportsRoutes);
 router.use('/savings-accounts', savingsAccountRoutes);
 router.use('/savings-goals', savingsGoalRoutes);
 router.use('/savings-entries', savingsEntryRoutes);
+router.use('/loans', loanRoutes);
 
 export default router;

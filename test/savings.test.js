@@ -16,6 +16,7 @@ import { Budget } from '../src/modules/budget/budget.model.js';
 import { incomeService } from '../src/modules/income/income.service.js';
 import { dashboardService } from '../src/modules/dashboard/dashboard.service.js';
 import { reportsService } from '../src/modules/reports/reports.service.js';
+import { Loan } from '../src/modules/loan/loan.model.js';
 
 const userId = new mongoose.Types.ObjectId();
 const otherUserId = new mongoose.Types.ObjectId();
@@ -50,10 +51,11 @@ const matches = (doc, filter) => Object.entries(filter).every(([key, value]) => 
 const query = (read) => ({
   session() { return this; },
   populate() { return this; },
+  select() { return this; },
   sort() { return this; },
   skip() { return this; },
   limit() { return this; },
-  lean() { return Promise.resolve(read()?.toObject() || null); },
+  lean() { const value = read(); return Promise.resolve(Array.isArray(value) ? value.map((doc) => doc.toObject()) : value?.toObject() || null); },
   then(resolve, reject) { return Promise.resolve().then(read).then(resolve, reject); },
 });
 const saved = (Model) => [...tables.get(Model).values()];
@@ -72,7 +74,7 @@ const payload = (account, overrides = {}) => ({
 });
 
 beforeEach(() => {
-  tables = new Map([SavingsAccount, SavingsGoal, SavingsEntry, Expense, Income, Budget].map((Model) => [Model, new Map()]));
+  tables = new Map([SavingsAccount, SavingsGoal, SavingsEntry, Expense, Income, Budget, Loan].map((Model) => [Model, new Map()]));
   sequence = 0;
   failExpenseSave = false;
   mock.method(Sequence, 'findOneAndUpdate', async () => ({ value: ++sequence }));
@@ -282,20 +284,50 @@ test('income, dashboard, and reports agree on money available after saving and s
   await savingsEntryService.create(userId, payload(account, { date }));
   await savingsEntryService.create(userId, payload(account, { type: 'spend', amount: 3000, date }));
   seed(Expense, { title: 'Rent', amount: 20000, category: 'Rent', date: new Date(date), month, year });
+  seed(Loan, { person: 'Alex', type: 'loan', amount: 5000, date, repayments: [{ amount: 2000, date }] });
+  seed(Loan, { person: 'Sara', type: 'borrow', amount: 3000, date, repayments: [{ amount: 500, date }] });
+  seed(Loan, { createdBy: otherUserId, person: 'Other owner', type: 'borrow', amount: 99999, date });
   const income = await incomeService.getAll(userId, { month, year });
   assert.equal(income.meta.monthlySummary.grossIncome, 50000);
   assert.equal(income.meta.monthlySummary.incomeAfterSavings, 40000);
-  assert.equal(income.meta.monthlySummary.availableMoney, 20000);
+  assert.equal(income.meta.monthlySummary.availableMoney, 19500);
   const dashboard = await dashboardService.getDashboardSummary(userId);
   assert.equal(dashboard.totalIncome, 50000);
   assert.equal(dashboard.incomeAfterSavings, 40000);
-  assert.equal(dashboard.totalBalance, 20000);
+  assert.equal(dashboard.totalBalance, 19500);
+  assert.equal(dashboard.loanCashflow, -500);
   assert.equal(dashboard.totalExpense, 23000);
   assert.equal(dashboard.totalSavings, 7000);
-  assert.equal(dashboard.currentMonthAvailableMoney, 20000);
+  assert.equal(dashboard.currentMonthAvailableMoney, 19500);
   const reports = await reportsService.getSummary(userId, { preset: 'month' });
   assert.equal(reports.totalIncome, 50000);
   assert.equal(reports.incomeAfterSavings, 40000);
-  assert.equal(reports.availableMoney, 20000);
+  assert.equal(reports.availableMoney, 19500);
   assert.equal(reports.totalExpense, 23000);
+  const savings = await getSavingsSummary(userId);
+  assert.equal(savings.monthlyAnalysis.availableMoney, 19500);
+  assert.equal(savings.monthlyTrend.at(-1).availableMoney, 19500);
+  assert.equal(savings.totalSavings, 7000);
+});
+
+test('repaying a prior-month loan or borrowing changes this month without repeating the principal', async () => {
+  const now = new Date();
+  const month = now.getMonth() + 1;
+  const year = now.getFullYear();
+  const prior = new Date(year, month - 2, 1, 12);
+  const date = new Date(year, month - 1, 1, 12);
+  seed(Income, { title: 'Salary', amount: 10000, category: 'Salary', month, year });
+  seed(Loan, { person: 'Alex', type: 'loan', amount: 2000, date: prior, repayments: [{ amount: 2000, date }] });
+  seed(Loan, { person: 'Sara', type: 'borrow', amount: 500, date: prior, repayments: [{ amount: 500, date }] });
+  const dashboard = await dashboardService.getDashboardSummary(userId);
+  assert.equal(dashboard.totalBalance, 10000);
+  assert.equal(dashboard.currentMonthAvailableMoney, 11500);
+  const income = await incomeService.getAll(userId, { month, year });
+  assert.equal(income.meta.monthlySummary.availableMoney, 11500);
+  const reports = await reportsService.getSummary(userId, { preset: 'month' });
+  assert.equal(reports.availableMoney, 11500);
+  const savings = await getSavingsSummary(userId);
+  assert.equal(savings.monthlyAnalysis.availableMoney, 11500);
+  assert.equal(savings.monthlyTrend.at(-1).availableMoney, 11500);
+  assert.equal(savings.monthlyTrend.at(-2).availableMoney, -1500);
 });

@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { Income } from '../income/income.model.js';
 import { Expense } from '../expense/expense.model.js';
 import { getSavingsCashflow, calculateAvailableMoney } from '../savingsEntry/savingsCashflow.js';
+import { getLoanCashflow } from '../loan/loanCashflow.js';
 
 const asObjectId = (value) => {
   if (mongoose.Types.ObjectId.isValid(value)) {
@@ -114,12 +115,14 @@ const getSummary = async (userId, { preset, startDate, endDate }) => {
     incomeByCategory,
     expenseByCategory,
     cashflow,
+    loanCashflow,
   ] = await Promise.all([
     sumIncomeByPeriod(userId, startIndex, endIndex),
     Expense.aggregate([{ $match: { date: dateFilter, ...buildOwnerScope(userId) } }, { $group: { _id: null, total: { $sum: '$amount' } } }]),
     sumIncomeByCategory(userId, startIndex, endIndex),
     sumByCategory(Expense, userId, dateFilter),
     getSavingsCashflow(userId, { start, end }),
+    getLoanCashflow(userId, { start, end }),
   ]);
 
   const totalIncome = incomeAgg[0]?.total || 0;
@@ -142,7 +145,8 @@ const getSummary = async (userId, { preset, startDate, endDate }) => {
     totalExpense,
     savings,
     incomeAfterSavings: totalIncome - cashflow.deposits + cashflow.withdrawals,
-    availableMoney: calculateAvailableMoney(totalIncome, totalExpense, cashflow),
+    loanCashflow,
+    availableMoney: calculateAvailableMoney(totalIncome, totalExpense, cashflow, loanCashflow),
     highestExpenseCategory,
     highestIncomeSource,
     expenseByCategory: expenseByCategory.map((c) => ({ category: c._id, total: c.total })),

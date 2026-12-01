@@ -6,6 +6,7 @@ import { SavingsAccount } from '../savingsAccount/savingsAccount.model.js';
 import { SavingsGoal } from '../savingsGoal/savingsGoal.model.js';
 import { SavingsEntry } from '../savingsEntry/savingsEntry.model.js';
 import { getSavingsCashflow, calculateAvailableMoney } from '../savingsEntry/savingsCashflow.js';
+import { getLoanCashflow } from '../loan/loanCashflow.js';
 
 const RECENT_LIMIT = 3;
 
@@ -203,6 +204,8 @@ const getDashboardSummary = async (userId) => {
     savingsSnapshot,
     cashflow,
     monthlyCashflow,
+    loanCashflow,
+    monthlyLoanCashflow,
   ] = await Promise.all([
     sumAmount(Income, userId),
     sumAmount(Expense, userId),
@@ -215,16 +218,20 @@ const getDashboardSummary = async (userId) => {
     getSavingsSnapshot(userId),
     getSavingsCashflow(userId),
     getSavingsCashflow(userId, { start: monthStart, end: monthEnd }),
+    getLoanCashflow(userId),
+    getLoanCashflow(userId, { start: monthStart, end: monthEnd }),
   ]);
 
   // Depends on currentMonthExpense above, so it can't join the batch.
   const budgetRemaining = await getBudgetRemaining(userId, currentMonthExpense);
 
-  const totalBalance = calculateAvailableMoney(totalIncome, totalExpense, cashflow);
+  const totalBalance = calculateAvailableMoney(totalIncome, totalExpense, cashflow, loanCashflow);
   const totalSavings = savingsSnapshot.totalSavings;
 
   return {
     totalBalance,
+    loanCashflow,
+    currentMonthLoanCashflow: monthlyLoanCashflow,
     totalIncome,
     totalExpense,
     totalSavings,
@@ -232,7 +239,7 @@ const getDashboardSummary = async (userId) => {
     currentMonthExpense,
     incomeAfterSavings: totalIncome - cashflow.deposits + cashflow.withdrawals,
     currentMonthIncomeAfterSavings: currentMonthIncome - monthlyCashflow.deposits + monthlyCashflow.withdrawals,
-    currentMonthAvailableMoney: calculateAvailableMoney(currentMonthIncome, currentMonthExpense, monthlyCashflow),
+    currentMonthAvailableMoney: calculateAvailableMoney(currentMonthIncome, currentMonthExpense, monthlyCashflow, monthlyLoanCashflow),
     budgetRemaining,
     activeSavingsGoals: savingsSnapshot.activeSavingsGoals,
     monthlySavings: savingsSnapshot.monthlySavings,

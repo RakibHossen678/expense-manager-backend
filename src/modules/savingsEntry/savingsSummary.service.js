@@ -9,6 +9,7 @@ import {
 } from "../savingsAccount/savingsAccount.service.js";
 import { savingsGoalService } from "../savingsGoal/savingsGoal.service.js";
 import { calculateAvailableMoney } from './savingsCashflow.js';
+import { getLoanCashflow, getLoanCashflowRecords, summarizeLoanCashflow } from '../loan/loanCashflow.js';
 
 const getMonthBounds = (date = new Date()) => ({
   start: new Date(date.getFullYear(), date.getMonth(), 1),
@@ -66,7 +67,7 @@ const getMonthlyStats = async (userId, months = 6) => {
   const now = new Date();
   const oldest = new Date(now.getFullYear(), now.getMonth() - (months - 1), 1);
 
-  const [incomeRows, expenseRows, savingsRows] = await Promise.all([
+  const [incomeRows, expenseRows, savingsRows, loanRows] = await Promise.all([
     Income.aggregate([
       { $match: buildOwnerScope(userId) },
       {
@@ -98,6 +99,7 @@ const getMonthlyStats = async (userId, months = 6) => {
         },
       },
     ]),
+    getLoanCashflowRecords(userId),
   ]);
 
   const incomeMap = new Map(
@@ -129,6 +131,7 @@ const getMonthlyStats = async (userId, months = 6) => {
     const deposits = depositMap.get(key) || 0;
     const withdrawals = withdrawalMap.get(key) || 0;
     const spending = spendingMap.get(key) || 0;
+    const loanCashflow = summarizeLoanCashflow(loanRows, getMonthBounds(date));
     const amountSaved = deposits - withdrawals - spending;
     const incomeAfterSavings = calculateAdjustedIncome(
       income,
@@ -145,7 +148,8 @@ const getMonthlyStats = async (userId, months = 6) => {
       deposits,
       withdrawals,
       spending,
-      availableMoney: calculateAvailableMoney(income, expenses, { deposits, withdrawals, spending }),
+      loanCashflow,
+      availableMoney: calculateAvailableMoney(income, expenses, { deposits, withdrawals, spending }, loanCashflow),
       amountSaved,
       savingsRate: income > 0 ? (amountSaved / income) * 100 : 0,
       netIncomeSavings: income - expenses,
@@ -217,6 +221,7 @@ export const getSavingsSummary = async (userId) => {
     thisMonthIncome,
     thisMonthExpenses,
     monthlyStats,
+    thisMonthLoanCashflow,
   ] = await Promise.all([
     SavingsAccount.find(buildOwnerScope(userId)).sort({ createdAt: -1 }),
     SavingsGoal.find(buildOwnerScope(userId))
@@ -240,6 +245,7 @@ export const getSavingsSummary = async (userId) => {
     sumIncomeForMonth(userId, now.getMonth() + 1, now.getFullYear()),
     sumExpensesForRange(userId, thisMonth),
     getMonthlyStats(userId, 6),
+    getLoanCashflow(userId, thisMonth),
   ]);
 
   const thisMonthSavings = thisMonthDeposits - thisMonthWithdrawals - thisMonthSpending;
@@ -293,9 +299,10 @@ export const getSavingsSummary = async (userId) => {
     monthlyAnalysis: {
       income: thisMonthIncomeAfterSavings,
       grossIncome: thisMonthIncome,
+      loanCashflow: thisMonthLoanCashflow,
       availableMoney: calculateAvailableMoney(thisMonthIncome, thisMonthExpenses, {
         deposits: thisMonthDeposits, withdrawals: thisMonthWithdrawals, spending: thisMonthSpending,
-      }),
+      }, thisMonthLoanCashflow),
       expenses: thisMonthExpenses,
       amountSaved: thisMonthSavings,
       savingsPercentage: savingsRate,
