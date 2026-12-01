@@ -2,6 +2,9 @@ import { Income } from './income.model.js';
 import { ApiError } from '../../errors/ApiError.js';
 import { buildDocumentIdentityFilter, buildPublicId } from '../../helper/utils/publicId.js';
 import { buildPagination, buildPaginationMeta } from '../../helper/utils/queryBuilder.js';
+import { Expense } from '../expense/expense.model.js';
+import { asObjectId } from '../savingsAccount/savingsAccount.service.js';
+import { getSavingsCashflow, calculateAvailableMoney } from '../savingsEntry/savingsCashflow.js';
 
 const buildOwnerScope = (userId) => ({
   $or: [{ createdBy: userId }, { createdBy: null }],
@@ -102,7 +105,25 @@ const getAll = async (userId, query) => {
     Income.countDocuments(filter),
   ]);
 
-  return { items, meta: buildPaginationMeta(totalCount, page, limit) };
+  const meta = buildPaginationMeta(totalCount, page, limit);
+  const month = Number(query.month);
+  const year = Number(query.year);
+  if (month >= 1 && month <= 12 && Number.isInteger(year)) {
+    const range = { start: new Date(year, month - 1, 1), end: new Date(year, month, 1) };
+    const owner = { $or: [{ createdBy: asObjectId(userId) }, { createdBy: null }] };
+    const [incomeRows, expenseRows, cashflow] = await Promise.all([
+      Income.aggregate([{ $match: { ...owner, month, year } }, { $group: { _id: null, total: { $sum: '$amount' } } }]),
+      Expense.aggregate([{ $match: { ...owner, date: { $gte: range.start, $lt: range.end } } }, { $group: { _id: null, total: { $sum: '$amount' } } }]),
+      getSavingsCashflow(userId, range),
+    ]);
+    const income = incomeRows[0]?.total || 0;
+    meta.monthlySummary = {
+      grossIncome: income,
+      incomeAfterSavings: income - cashflow.deposits + cashflow.withdrawals,
+      availableMoney: calculateAvailableMoney(income, expenseRows[0]?.total || 0, cashflow),
+    };
+  }
+  return { items, meta };
 };
 
 const getById = async (userId, id) => {

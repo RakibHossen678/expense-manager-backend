@@ -55,6 +55,15 @@ const expenseSchema = new mongoose.Schema({
     trim: true,
     maxlength: [500, 'Notes must be 500 characters or fewer'],
   },
+  savingsEntry: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'SavingsEntry',
+    index: { unique: true, sparse: true },
+  },
+  savingsAccount: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'SavingsAccount',
+  },
   publicId: {
     type: String,
     unique: true,

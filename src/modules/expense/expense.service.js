@@ -144,15 +144,20 @@ const getById = async (userId, id) => {
 };
 
 const create = async (userId, payload) => {
+  const { savingsEntry, savingsAccount, ...ordinaryPayload } = payload;
   return Expense.create({
-    ...normalizeExpensePayload(payload),
+    ...normalizeExpensePayload(ordinaryPayload),
     publicId: await buildPublicId('expense', 'EXP'),
     createdBy: userId,
   });
 };
 
 const update = async (userId, id, payload) => {
+  const current = await getById(userId, id);
+  if (current.savingsEntry) throw new ApiError(409, 'Edit this expense from its activity on the Savings page');
   const safePayload = normalizeExpensePayload(payload);
+  delete safePayload.savingsEntry;
+  delete safePayload.savingsAccount;
   safePayload.createdBy = userId;
   delete safePayload.publicId;
 
@@ -171,6 +176,8 @@ const update = async (userId, id, payload) => {
 };
 
 const remove = async (userId, id) => {
+  const current = await getById(userId, id);
+  if (current.savingsEntry) throw new ApiError(409, 'Delete this expense from its activity on the Savings page');
   const expense = await Expense.findOneAndDelete({
     $and: [buildOwnerScope(userId), buildDocumentIdentityFilter(id)],
   });

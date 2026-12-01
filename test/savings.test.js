@@ -1,0 +1,301 @@
+import { afterEach, beforeEach, test, mock } from 'node:test';
+import assert from 'node:assert/strict';
+import mongoose from 'mongoose';
+import { SavingsAccount } from '../src/modules/savingsAccount/savingsAccount.model.js';
+import { SavingsGoal } from '../src/modules/savingsGoal/savingsGoal.model.js';
+import { SavingsEntry } from '../src/modules/savingsEntry/savingsEntry.model.js';
+import { Expense } from '../src/modules/expense/expense.model.js';
+import { Sequence } from '../src/modules/sequence/sequence.model.js';
+import { savingsEntryService } from '../src/modules/savingsEntry/savingsEntry.service.js';
+import { expenseService } from '../src/modules/expense/expense.service.js';
+import { summarizeSavings, calculateAvailableMoney } from '../src/modules/savingsEntry/savingsCashflow.js';
+import { getSavingsSummary } from '../src/modules/savingsEntry/savingsSummary.service.js';
+import { Income } from '../src/modules/income/income.model.js';
+import { Category } from '../src/modules/category/category.model.js';
+import { Budget } from '../src/modules/budget/budget.model.js';
+import { incomeService } from '../src/modules/income/income.service.js';
+import { dashboardService } from '../src/modules/dashboard/dashboard.service.js';
+import { reportsService } from '../src/modules/reports/reports.service.js';
+
+const userId = new mongoose.Types.ObjectId();
+const otherUserId = new mongoose.Types.ObjectId();
+let tables;
+let sequence;
+let failExpenseSave;
+
+// In-memory model adapter: exercise real service code and schema validation,
+// without connecting to or modifying a user's database.
+const equal = (a, b) => String(a) === String(b);
+const evaluate = (expr, doc) => {
+  if (typeof expr === 'string' && expr.startsWith('$')) return doc[expr.slice(1)];
+  if (!expr || typeof expr !== 'object') return expr;
+  const [operator, values] = Object.entries(expr)[0];
+  const args = values.map((value) => evaluate(value, doc));
+  if (operator === '$and') return args.every(Boolean);
+  if (operator === '$add') return args.reduce((a, b) => a + b, 0);
+  if (operator === '$multiply') return args.reduce((a, b) => a * b, 1);
+  if (operator === '$gte') return args[0] >= args[1];
+  if (operator === '$lte') return args[0] <= args[1];
+  throw new Error(`Unsupported test expression: ${operator}`);
+};
+const matches = (doc, filter) => Object.entries(filter).every(([key, value]) => {
+  if (key === '$and') return value.every((item) => matches(doc, item));
+  if (key === '$or') return value.some((item) => matches(doc, item));
+  if (key === '$expr') return evaluate(value, doc);
+  if (value && typeof value === 'object' && ('$gte' in value || '$lt' in value)) {
+    return (!('$gte' in value) || doc[key] >= value.$gte) && (!('$lt' in value) || doc[key] < value.$lt);
+  }
+  return equal(doc[key], value);
+});
+const query = (read) => ({
+  session() { return this; },
+  populate() { return this; },
+  sort() { return this; },
+  skip() { return this; },
+  limit() { return this; },
+  lean() { return Promise.resolve(read()?.toObject() || null); },
+  then(resolve, reject) { return Promise.resolve().then(read).then(resolve, reject); },
+});
+const saved = (Model) => [...tables.get(Model).values()];
+const seed = (Model, values) => {
+  const doc = new Model({ createdBy: userId, ...values });
+  tables.get(Model).set(String(doc._id), doc.toObject());
+  return doc;
+};
+const accountBalance = (account) => tables.get(SavingsAccount).get(String(account._id)).balance;
+const payload = (account, overrides = {}) => ({
+  account: account.publicId,
+  type: 'deposit',
+  amount: 10000,
+  date: '2026-12-01',
+  ...overrides,
+});
+
+beforeEach(() => {
+  tables = new Map([SavingsAccount, SavingsGoal, SavingsEntry, Expense, Income, Budget].map((Model) => [Model, new Map()]));
+  sequence = 0;
+  failExpenseSave = false;
+  mock.method(Sequence, 'findOneAndUpdate', async () => ({ value: ++sequence }));
+  mock.method(Category, 'exists', async () => false);
+  mock.method(mongoose.connection, 'transaction', async (callback) => {
+    const snapshot = new Map([...tables].map(([Model, rows]) => [Model, new Map(rows)]));
+    try { return await callback({ testSession: true }); }
+    catch (error) { tables = snapshot; throw error; }
+  });
+  for (const Model of tables.keys()) {
+    mock.method(Model, 'countDocuments', async (filter) => saved(Model).filter((doc) => matches(doc, filter)).length);
+    mock.method(Model, 'find', (filter) => query(() => saved(Model).filter((doc) => matches(doc, filter)).map((doc) => Model.hydrate(doc))));
+    mock.method(Model, 'aggregate', async (pipeline) => {
+      const rows = saved(Model).filter((doc) => matches(doc, pipeline[0].$match));
+      const group = pipeline.find((stage) => stage.$group).$group;
+      const resolve = (expr, doc) => {
+        if (expr === null) return null;
+        if (typeof expr === 'string') return doc[expr.slice(1)];
+        if ('$year' in expr) return new Date(resolve(expr.$year, doc)).getFullYear();
+        if ('$month' in expr) return new Date(resolve(expr.$month, doc)).getMonth() + 1;
+        return Object.fromEntries(Object.entries(expr).map(([key, value]) => [key, resolve(value, doc)]));
+      };
+      const groups = new Map();
+      for (const doc of rows) {
+        const id = resolve(group._id, doc);
+        const key = JSON.stringify(id);
+        if (!groups.has(key)) groups.set(key, { _id: id });
+        const result = groups.get(key);
+        for (const [field, expr] of Object.entries(group)) {
+          if (field !== '_id') result[field] = (result[field] || 0) + resolve(expr.$sum, doc);
+        }
+      }
+      return [...groups.values()];
+    });
+    mock.method(Model, 'findOne', (filter) => query(() => {
+      const row = saved(Model).find((doc) => matches(doc, filter));
+      return row ? Model.hydrate(row) : null;
+    }));
+    mock.method(Model.prototype, 'save', async function (options) {
+      assert.equal(options?.session?.testSession, true, 'every financial write uses the transaction');
+      if (Model === Expense && failExpenseSave) throw new Error('Expense write failed');
+      await this.validate();
+      tables.get(Model).set(String(this._id), this.toObject());
+      return this;
+    });
+    mock.method(Model, 'deleteOne', async (filter, options) => {
+      assert.equal(options?.session?.testSession, true);
+      const row = saved(Model).find((doc) => matches(doc, filter));
+      if (row) tables.get(Model).delete(String(row._id));
+      return { deletedCount: row ? 1 : 0 };
+    });
+    mock.method(Model.prototype, 'deleteOne', async function (options) {
+      assert.equal(options?.session?.testSession, true);
+      tables.get(Model).delete(String(this._id));
+    });
+  }
+});
+afterEach(() => mock.restoreAll());
+
+test('saving, spending, and returning money keep available balance consistent', () => {
+  const cashflow = summarizeSavings([{ _id: 'deposit', total: 10000 }]);
+  assert.equal(calculateAvailableMoney(50000, 0, cashflow), 40000);
+  const spent = summarizeSavings([{ _id: 'deposit', total: 10000 }, { _id: 'spend', total: 3000 }]);
+  assert.equal(spent.netSavings, 7000);
+  assert.equal(calculateAvailableMoney(50000, 3000, spent), 40000);
+  const returned = summarizeSavings([{ _id: 'deposit', total: 10000 }, { _id: 'spend', total: 3000 }, { _id: 'withdrawal', total: 2000 }]);
+  assert.equal(returned.netSavings, 5000);
+  assert.equal(calculateAvailableMoney(50000, 3000, returned), 42000);
+  assert.equal(calculateAvailableMoney(50000, 23000, returned), 22000);
+});
+
+test('deposit and transfer back change savings without creating expenses', async () => {
+  const account = seed(SavingsAccount, { name: 'Bank', publicId: 'SAC0001', balance: 0 });
+  await savingsEntryService.create(userId, payload(account));
+  assert.equal(accountBalance(account), 10000);
+  await savingsEntryService.create(userId, payload(account, { type: 'withdrawal', amount: 2000 }));
+  assert.equal(accountBalance(account), 8000);
+  assert.equal(saved(Expense).length, 0);
+});
+
+test('spending creates one linked categorized expense; edits and deletion stay synchronized', async () => {
+  const account = seed(SavingsAccount, { name: 'Bank', publicId: 'SAC0001', balance: 10000 });
+  const goal = seed(SavingsGoal, { name: 'Travel', publicId: 'SGO0001', account: account._id, targetAmount: 20000, currentAmount: 10000 });
+  const entry = await savingsEntryService.create(userId, payload(account, { type: 'spend', amount: 3000, goal: goal.publicId, category: 'Travel', reason: 'Train ticket' }));
+  assert.equal(accountBalance(account), 7000);
+  assert.equal(saved(SavingsGoal)[0].currentAmount, 7000);
+  assert.equal(saved(Expense).length, 1);
+  assert.equal(saved(Expense)[0].category, 'Travel');
+  assert.equal(saved(Expense)[0].title, 'Train ticket');
+  assert.equal(String(saved(Expense)[0].savingsEntry), String(entry._id));
+  await savingsEntryService.update(userId, entry.publicId, { amount: 2000, date: '2026-11-20', category: 'Food', reason: 'Dinner' });
+  assert.equal(accountBalance(account), 8000);
+  assert.equal(saved(Expense).length, 1);
+  assert.equal(saved(Expense)[0].amount, 2000);
+  assert.equal(saved(Expense)[0].month, 11);
+  assert.equal(saved(Expense)[0].title, 'Dinner');
+  assert.equal(saved(Expense)[0].category, 'Food');
+  await savingsEntryService.remove(userId, entry.publicId);
+  assert.equal(accountBalance(account), 10000);
+  assert.equal(saved(SavingsGoal)[0].currentAmount, 10000);
+  assert.equal(saved(Expense).length, 0);
+  assert.equal(saved(SavingsEntry).length, 0);
+});
+
+test('changing spending into a transfer removes the expense, and changing back recreates it', async () => {
+  const account = seed(SavingsAccount, { name: 'Bank', publicId: 'SAC0001', balance: 10000 });
+  const entry = await savingsEntryService.create(userId, payload(account, { type: 'spend', amount: 3000 }));
+  await savingsEntryService.update(userId, entry.publicId, { type: 'withdrawal' });
+  assert.equal(accountBalance(account), 7000);
+  assert.equal(saved(Expense).length, 0);
+  await savingsEntryService.update(userId, entry.publicId, { type: 'spend' });
+  assert.equal(accountBalance(account), 7000);
+  assert.equal(saved(Expense).length, 1);
+});
+
+test('editing a deposit after some savings were spent applies only the net difference', async () => {
+  const account = seed(SavingsAccount, { name: 'Bank', publicId: 'SAC0001', balance: 0 });
+  const deposit = await savingsEntryService.create(userId, payload(account));
+  await savingsEntryService.create(userId, payload(account, { type: 'spend', amount: 3000 }));
+  await savingsEntryService.update(userId, deposit.publicId, { note: 'Updated note' });
+  assert.equal(accountBalance(account), 7000);
+  await savingsEntryService.update(userId, deposit.publicId, { amount: 9000 });
+  assert.equal(accountBalance(account), 6000);
+  await assert.rejects(savingsEntryService.remove(userId, deposit.publicId), /available account balance/);
+  assert.equal(accountBalance(account), 6000);
+});
+
+test('insufficient goal funds leave the account and expense history untouched', async () => {
+  const account = seed(SavingsAccount, { name: 'Bank', publicId: 'SAC0001', balance: 10000 });
+  const goal = seed(SavingsGoal, { name: 'Travel', publicId: 'SGO0001', account: account._id, targetAmount: 20000, currentAmount: 1000 });
+  await assert.rejects(savingsEntryService.create(userId, payload(account, { type: 'spend', amount: 3000, goal: goal.publicId })), /saved for this goal/);
+  assert.equal(accountBalance(account), 10000);
+  assert.equal(saved(Expense).length, 0);
+  assert.equal(saved(SavingsEntry).length, 0);
+});
+
+test('expense write failure rolls back the savings balance and entry', async () => {
+  const account = seed(SavingsAccount, { name: 'Bank', publicId: 'SAC0001', balance: 10000 });
+  failExpenseSave = true;
+  await assert.rejects(savingsEntryService.create(userId, payload(account, { type: 'spend', amount: 3000 })), /Expense write failed/);
+  assert.equal(accountBalance(account), 10000);
+  assert.equal(saved(SavingsEntry).length, 0);
+  assert.equal(saved(Expense).length, 0);
+});
+
+test('linked expenses cannot be edited or deleted independently', async () => {
+  const expense = seed(Expense, { publicId: 'EXP0001', title: 'Train', amount: 100, category: 'Travel', savingsEntry: new mongoose.Types.ObjectId() });
+  await assert.rejects(expenseService.update(userId, expense.publicId, { amount: 200 }), /Savings page/);
+  await assert.rejects(expenseService.remove(userId, expense.publicId), /Savings page/);
+  assert.equal(saved(Expense)[0].amount, 100);
+});
+
+test('another user cannot spend from an account they do not own', async () => {
+  const account = seed(SavingsAccount, { name: 'Bank', publicId: 'SAC0001', balance: 10000 });
+  await assert.rejects(savingsEntryService.create(otherUserId, payload(account, { type: 'spend', amount: 3000 })), /account not found/);
+  assert.equal(accountBalance(account), 10000);
+});
+
+test('invalid categories roll back all financial changes', async () => {
+  const account = seed(SavingsAccount, { name: 'Bank', publicId: 'SAC0001', balance: 10000 });
+  await assert.rejects(savingsEntryService.create(userId, payload(account, { type: 'spend', amount: 3000, category: 'Unknown category' })), /not a valid expense category/);
+  assert.equal(accountBalance(account), 10000);
+  assert.equal(saved(SavingsEntry).length, 0);
+  assert.equal(saved(Expense).length, 0);
+});
+
+test('failed spending edit preserves the original account balance, entry, and expense', async () => {
+  const account = seed(SavingsAccount, { name: 'Bank', publicId: 'SAC0001', balance: 10000 });
+  const entry = await savingsEntryService.create(userId, payload(account, { type: 'spend', amount: 3000 }));
+  failExpenseSave = true;
+  await assert.rejects(savingsEntryService.update(userId, entry.publicId, { amount: 2000 }), /Expense write failed/);
+  assert.equal(accountBalance(account), 7000);
+  assert.equal(saved(SavingsEntry)[0].amount, 3000);
+  assert.equal(saved(Expense)[0].amount, 3000);
+});
+
+test('summary counts savings spending as an expense without returning it to available income', async () => {
+  const now = new Date();
+  const date = new Date(now.getFullYear(), now.getMonth(), 1, 12).toISOString();
+  seed(Income, { title: 'Salary', amount: 50000, category: 'Salary', month: now.getMonth() + 1, year: now.getFullYear() });
+  const account = seed(SavingsAccount, { name: 'Bank', publicId: 'SAC0001', balance: 0 });
+  await savingsEntryService.create(userId, payload(account, { date }));
+  await savingsEntryService.create(userId, payload(account, { type: 'spend', amount: 3000, date }));
+  let summary = await getSavingsSummary(userId);
+  assert.equal(summary.totalSavings, 7000);
+  assert.equal(summary.thisMonthSavings, 7000);
+  assert.equal(summary.monthlyAnalysis.income, 40000);
+  assert.equal(summary.monthlyAnalysis.expenses, 3000);
+  assert.equal(summary.monthlyAnalysis.availableMoney, 40000);
+  assert.equal(summary.monthlyTrend.at(-1).amountSaved, 7000);
+  assert.equal(summary.monthlyTrend.at(-1).income, 40000);
+  await savingsEntryService.create(userId, payload(account, { type: 'withdrawal', amount: 2000, date }));
+  summary = await getSavingsSummary(userId);
+  assert.equal(summary.totalSavings, 5000);
+  assert.equal(summary.monthlyAnalysis.income, 42000);
+  assert.equal(summary.monthlyAnalysis.availableMoney, 42000);
+  assert.equal(summary.monthlyAnalysis.expenses, 3000);
+});
+
+test('income, dashboard, and reports agree on money available after saving and spending', async () => {
+  const now = new Date();
+  const month = now.getMonth() + 1;
+  const year = now.getFullYear();
+  const date = new Date(year, month - 1, 1, 12).toISOString();
+  seed(Income, { title: 'Salary', amount: 50000, category: 'Salary', month, year });
+  const account = seed(SavingsAccount, { name: 'Bank', publicId: 'SAC0001', balance: 0 });
+  await savingsEntryService.create(userId, payload(account, { date }));
+  await savingsEntryService.create(userId, payload(account, { type: 'spend', amount: 3000, date }));
+  seed(Expense, { title: 'Rent', amount: 20000, category: 'Rent', date: new Date(date), month, year });
+  const income = await incomeService.getAll(userId, { month, year });
+  assert.equal(income.meta.monthlySummary.grossIncome, 50000);
+  assert.equal(income.meta.monthlySummary.incomeAfterSavings, 40000);
+  assert.equal(income.meta.monthlySummary.availableMoney, 20000);
+  const dashboard = await dashboardService.getDashboardSummary(userId);
+  assert.equal(dashboard.totalIncome, 50000);
+  assert.equal(dashboard.incomeAfterSavings, 40000);
+  assert.equal(dashboard.totalBalance, 20000);
+  assert.equal(dashboard.totalExpense, 23000);
+  assert.equal(dashboard.totalSavings, 7000);
+  assert.equal(dashboard.currentMonthAvailableMoney, 20000);
+  const reports = await reportsService.getSummary(userId, { preset: 'month' });
+  assert.equal(reports.totalIncome, 50000);
+  assert.equal(reports.incomeAfterSavings, 40000);
+  assert.equal(reports.availableMoney, 20000);
+  assert.equal(reports.totalExpense, 23000);
+});

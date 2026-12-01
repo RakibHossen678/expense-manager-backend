@@ -2,6 +2,10 @@ import mongoose from 'mongoose';
 import { Income } from '../income/income.model.js';
 import { Expense } from '../expense/expense.model.js';
 import { Budget } from '../budget/budget.model.js';
+import { SavingsAccount } from '../savingsAccount/savingsAccount.model.js';
+import { SavingsGoal } from '../savingsGoal/savingsGoal.model.js';
+import { SavingsEntry } from '../savingsEntry/savingsEntry.model.js';
+import { getSavingsCashflow, calculateAvailableMoney } from '../savingsEntry/savingsCashflow.js';
 
 const RECENT_LIMIT = 3;
 
@@ -143,6 +147,47 @@ const getBudgetRemaining = async (userId, currentMonthExpense) => {
   };
 };
 
+const getSavingsSnapshot = async (userId) => {
+  const { start, end } = getMonthBounds();
+  const [totalSavingsRows, allGoals, monthlySavingsRows, recentSavingsActivity] =
+    await Promise.all([
+      SavingsAccount.aggregate([
+        { $match: { createdBy: asObjectId(userId) } },
+        { $group: { _id: null, total: { $sum: '$balance' } } },
+      ]),
+      SavingsGoal.find({ createdBy: asObjectId(userId) }).sort({ createdAt: -1 }).limit(20),
+      SavingsEntry.aggregate([
+        { $match: { date: { $gte: start, $lt: end }, ...buildOwnerScope(userId) } },
+        { $group: { _id: '$type', total: { $sum: '$amount' } } },
+      ]),
+      SavingsEntry.find(buildOwnerScope(userId))
+        .populate('account')
+        .populate('goal')
+        .sort({ date: -1, createdAt: -1 })
+        .limit(3),
+    ]);
+
+  const deposits = monthlySavingsRows.find((row) => row._id === 'deposit')?.total || 0;
+  const withdrawals = monthlySavingsRows.find((row) => row._id === 'withdrawal')?.total || 0;
+  const spending = monthlySavingsRows.find((row) => row._id === 'spend')?.total || 0;
+  const visibleGoals = allGoals.filter((goal) => ['active', 'completed'].includes(goal.status)).slice(0, 3);
+
+  return {
+    totalSavings: totalSavingsRows[0]?.total || 0,
+    activeSavingsGoals: allGoals.filter((goal) => goal.status === 'active').length,
+    monthlySavings: deposits - withdrawals - spending,
+    savingsProgress: visibleGoals.map((goal) => ({
+      id: goal.id,
+      name: goal.name,
+      currentAmount: goal.currentAmount,
+      targetAmount: goal.targetAmount,
+      progress: Math.min((goal.currentAmount / goal.targetAmount) * 100, 100),
+      status: goal.status,
+    })),
+    recentSavingsActivity,
+  };
+};
+
 const getDashboardSummary = async (userId) => {
   const { start: monthStart, end: monthEnd } = getMonthBounds();
 
@@ -155,6 +200,9 @@ const getDashboardSummary = async (userId) => {
     recentExpenses,
     recentIncome,
     monthlySummary,
+    savingsSnapshot,
+    cashflow,
+    monthlyCashflow,
   ] = await Promise.all([
     sumAmount(Income, userId),
     sumAmount(Expense, userId),
@@ -164,16 +212,16 @@ const getDashboardSummary = async (userId) => {
     Expense.find(buildOwnerScope(userId)).sort({ date: -1 }).limit(RECENT_LIMIT),
     Income.find(buildOwnerScope(userId)).sort({ createdAt: -1 }).limit(RECENT_LIMIT),
     getMonthlySummary(userId, 6),
+    getSavingsSnapshot(userId),
+    getSavingsCashflow(userId),
+    getSavingsCashflow(userId, { start: monthStart, end: monthEnd }),
   ]);
 
   // Depends on currentMonthExpense above, so it can't join the batch.
   const budgetRemaining = await getBudgetRemaining(userId, currentMonthExpense);
 
-  const totalBalance = totalIncome - totalExpense;
-  // "Savings" here means net position (income minus expense) — same value
-  // as balance for a single-account personal tracker, exposed separately
-  // per the spec's explicit "Total Savings" stat.
-  const totalSavings = totalBalance;
+  const totalBalance = calculateAvailableMoney(totalIncome, totalExpense, cashflow);
+  const totalSavings = savingsSnapshot.totalSavings;
 
   return {
     totalBalance,
@@ -182,7 +230,14 @@ const getDashboardSummary = async (userId) => {
     totalSavings,
     currentMonthIncome,
     currentMonthExpense,
+    incomeAfterSavings: totalIncome - cashflow.deposits + cashflow.withdrawals,
+    currentMonthIncomeAfterSavings: currentMonthIncome - monthlyCashflow.deposits + monthlyCashflow.withdrawals,
+    currentMonthAvailableMoney: calculateAvailableMoney(currentMonthIncome, currentMonthExpense, monthlyCashflow),
     budgetRemaining,
+    activeSavingsGoals: savingsSnapshot.activeSavingsGoals,
+    monthlySavings: savingsSnapshot.monthlySavings,
+    savingsProgress: savingsSnapshot.savingsProgress,
+    recentSavingsActivity: savingsSnapshot.recentSavingsActivity,
     highestExpenseCategory,
     recentExpenses,
     recentIncome,
