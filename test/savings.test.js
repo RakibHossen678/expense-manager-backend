@@ -93,8 +93,8 @@ beforeEach(() => {
       const resolve = (expr, doc) => {
         if (expr === null) return null;
         if (typeof expr === 'string') return doc[expr.slice(1)];
-        if ('$year' in expr) return new Date(resolve(expr.$year, doc)).getFullYear();
-        if ('$month' in expr) return new Date(resolve(expr.$month, doc)).getMonth() + 1;
+        if ('$year' in expr) return new Date(resolve(expr.$year, doc)).getUTCFullYear();
+        if ('$month' in expr) return new Date(resolve(expr.$month, doc)).getUTCMonth() + 1;
         return Object.fromEntries(Object.entries(expr).map(([key, value]) => [key, resolve(value, doc)]));
       };
       const groups = new Map();
@@ -330,4 +330,51 @@ test('repaying a prior-month loan or borrowing changes this month without repeat
   assert.equal(savings.monthlyAnalysis.availableMoney, 11500);
   assert.equal(savings.monthlyTrend.at(-1).availableMoney, 11500);
   assert.equal(savings.monthlyTrend.at(-2).availableMoney, -1500);
+});
+
+
+test('report filters exclude the following month and keep summary and trend totals in agreement', async () => {
+  seed(Income, { title: 'November pay', amount: 1000, category: 'Salary', month: 11, year: 2026 });
+  seed(Income, { title: 'November side work', amount: 200, category: 'Freelancing', month: 11, year: 2026 });
+  seed(Income, { title: 'December pay', amount: 9000, category: 'Salary', month: 12, year: 2026 });
+  seed(Income, { createdBy: otherUserId, title: 'Private income', amount: 8000, category: 'Salary', month: 11, year: 2026 });
+  seed(Expense, { title: 'Dinner', amount: 150, category: 'Food', date: new Date('2026-11-30T23:59:59.999Z') });
+  seed(Expense, { title: 'Bus', amount: 50, category: 'Transport', date: new Date('2026-11-15T00:00:00Z') });
+  seed(Expense, { title: 'December dinner', amount: 400, category: 'Food', date: new Date('2026-12-01T00:00:00Z') });
+  seed(Expense, { createdBy: otherUserId, title: 'Private expense', amount: 500, category: 'Food', date: new Date('2026-11-15T00:00:00Z') });
+  const options = { preset: 'custom', startDate: '2026-11-01', endDate: '2026-11-30', incomeCategory: 'Salary', expenseCategory: 'Food' };
+  const summary = await reportsService.getSummary(userId, options);
+  const monthly = await reportsService.getMonthlyBreakdown(userId, options);
+  assert.equal(summary.totalIncome, 1000);
+  assert.equal(summary.totalExpense, 150);
+  assert.equal(summary.transactionCount, 2);
+  assert.equal(summary.averageExpense, 150);
+  assert.equal(summary.retainedIncomeRate, 85);
+  assert.equal(monthly.length, 1);
+  assert.equal(monthly[0].month, 11);
+  assert.equal(monthly[0].income, summary.totalIncome);
+  assert.equal(monthly[0].expense, summary.totalExpense);
+  assert.equal(monthly[0].savings, summary.savings);
+});
+
+test('reports include empty months and return zero-safe statistics', async () => {
+  seed(Expense, { title: 'Food', amount: 90, category: 'Food', date: new Date('2026-10-10T00:00:00Z') });
+  const options = { preset: 'custom', startDate: '2026-10-01', endDate: '2026-12-31' };
+  const monthly = await reportsService.getMonthlyBreakdown(userId, options);
+  const summary = await reportsService.getSummary(userId, options);
+  assert.deepEqual(monthly.map((row) => row.expense), [90, 0, 0]);
+  assert.equal(summary.averageMonthlyExpense, 30);
+  assert.equal(summary.retainedIncomeRate, null);
+  assert.equal(summary.incomeCount, 0);
+  assert.equal(summary.expenseCount, 1);
+  const empty = await reportsService.getSummary(userId, { ...options, expenseCategory: 'Transport' });
+  assert.equal(empty.averageExpense, 0);
+  assert.equal(empty.transactionCount, 0);
+  assert.equal(empty.highestExpenseCategory, null);
+});
+
+test('invalid and oversized analytics ranges are rejected before querying', async () => {
+  await assert.rejects(reportsService.getSummary(userId, { preset: 'custom', startDate: '2026-12-01', endDate: '2026-11-01' }), { statusCode: 400 });
+  await assert.rejects(reportsService.getSummary(userId, { preset: 'custom', startDate: 'invalid', endDate: '2026-11-01' }), { statusCode: 400 });
+  await assert.rejects(reportsService.getMonthlyBreakdown(userId, { preset: 'custom', startDate: '2020-01-01', endDate: '2026-12-31' }), { statusCode: 400 });
 });

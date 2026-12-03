@@ -3,203 +3,86 @@ import { Income } from '../income/income.model.js';
 import { Expense } from '../expense/expense.model.js';
 import { getSavingsCashflow, calculateAvailableMoney } from '../savingsEntry/savingsCashflow.js';
 import { getLoanCashflow } from '../loan/loanCashflow.js';
-
-const asObjectId = (value) => {
-  if (mongoose.Types.ObjectId.isValid(value)) {
-    return new mongoose.Types.ObjectId(value);
-  }
-
-  return value;
-};
+import { ApiError } from '../../errors/ApiError.js';
+import { getReportBounds, buildReportMatches } from './reportFilters.js';
 
 const buildOwnerScope = (userId) => ({
-  $or: [{ createdBy: asObjectId(userId) }, { createdBy: null }],
+  $or: [{ createdBy: mongoose.Types.ObjectId.isValid(userId) ? new mongoose.Types.ObjectId(userId) : userId }, { createdBy: null }],
 });
+const categoryTotals = (Model, match) => Model.aggregate([
+  { $match: match },
+  { $group: { _id: '$category', total: { $sum: '$amount' } } },
+  { $sort: { total: -1 } },
+]);
+const total = (rows) => rows.reduce((sum, row) => sum + row.total, 0);
+const categories = (rows) => rows.map((row) => ({ category: row._id, total: row.total })).sort((a, b) => b.total - a.total);
 
-const getYearMonthIndex = (year, month) => year * 12 + month;
-
-const getDateRangeMonthBounds = (start, end) => ({
-  startIndex: getYearMonthIndex(start.getFullYear(), start.getMonth() + 1),
-  endIndex: getYearMonthIndex(end.getFullYear(), end.getMonth() + 1),
-});
-
-const getBounds = (preset, startDate, endDate) => {
-  const now = new Date();
-
-  switch (preset) {
-    case 'today': {
-      const start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-      const end = new Date(start.getTime() + 86400000);
-      return { start, end };
-    }
-    case 'week': {
-      const day = now.getDay();
-      const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - day);
-      const end = new Date(start.getTime() + 7 * 86400000);
-      return { start, end };
-    }
-    case 'month': {
-      const start = new Date(now.getFullYear(), now.getMonth(), 1);
-      const end = new Date(now.getFullYear(), now.getMonth() + 1, 1);
-      return { start, end };
-    }
-    case 'year': {
-      const start = new Date(now.getFullYear(), 0, 1);
-      const end = new Date(now.getFullYear() + 1, 0, 1);
-      return { start, end };
-    }
-    case 'custom': {
-      const start = startDate ? new Date(startDate) : new Date(0);
-      const end = endDate ? (() => { const d = new Date(endDate); d.setHours(23, 59, 59, 999); return d; })() : new Date();
-      return { start, end };
-    }
-    default: {
-      const start = new Date(now.getFullYear(), now.getMonth(), 1);
-      const end = new Date(now.getFullYear(), now.getMonth() + 1, 1);
-      return { start, end };
-    }
-  }
-};
-
-const sumByCategory = async (Model, userId, dateFilter) => {
-  return Model.aggregate([
-    { $match: { date: dateFilter, ...buildOwnerScope(userId) } },
-    { $group: { _id: '$category', total: { $sum: '$amount' } } },
-    { $sort: { total: -1 } },
+const getSummary = async (userId, options = {}) => {
+  const range = getReportBounds(options);
+  const match = buildReportMatches(buildOwnerScope(userId), options, range);
+  const [incomeRows, expenseRows, incomeCount, expenseCount, cashflow, loanCashflow] = await Promise.all([
+    categoryTotals(Income, match.income),
+    categoryTotals(Expense, match.expense),
+    Income.countDocuments(match.income),
+    Expense.countDocuments(match.expense),
+    getSavingsCashflow(userId, range),
+    getLoanCashflow(userId, range),
   ]);
-};
-
-const sumIncomeByPeriod = async (userId, startIndex, endIndex) => {
-  return Income.aggregate([
-    {
-      $match: {
-        ...buildOwnerScope(userId),
-        $expr: {
-          $and: [
-            { $gte: [{ $add: [{ $multiply: ['$year', 12] }, '$month'] }, startIndex] },
-            { $lte: [{ $add: [{ $multiply: ['$year', 12] }, '$month'] }, endIndex] },
-          ],
-        },
-      },
-    },
-    { $group: { _id: null, total: { $sum: '$amount' } } },
-  ]);
-};
-
-const sumIncomeByCategory = async (userId, startIndex, endIndex) => {
-  return Income.aggregate([
-    {
-      $match: {
-        ...buildOwnerScope(userId),
-        $expr: {
-          $and: [
-            { $gte: [{ $add: [{ $multiply: ['$year', 12] }, '$month'] }, startIndex] },
-            { $lte: [{ $add: [{ $multiply: ['$year', 12] }, '$month'] }, endIndex] },
-          ],
-        },
-      },
-    },
-    { $group: { _id: '$category', total: { $sum: '$amount' } } },
-    { $sort: { total: -1 } },
-  ]);
-};
-
-const getSummary = async (userId, { preset, startDate, endDate }) => {
-  const { start, end } = getBounds(preset, startDate, endDate);
-  const dateFilter = { $gte: start, $lt: end };
-  const { startIndex, endIndex } = getDateRangeMonthBounds(start, end);
-
-  const [
-    incomeAgg,
-    expenseAgg,
-    incomeByCategory,
-    expenseByCategory,
-    cashflow,
-    loanCashflow,
-  ] = await Promise.all([
-    sumIncomeByPeriod(userId, startIndex, endIndex),
-    Expense.aggregate([{ $match: { date: dateFilter, ...buildOwnerScope(userId) } }, { $group: { _id: null, total: { $sum: '$amount' } } }]),
-    sumIncomeByCategory(userId, startIndex, endIndex),
-    sumByCategory(Expense, userId, dateFilter),
-    getSavingsCashflow(userId, { start, end }),
-    getLoanCashflow(userId, { start, end }),
-  ]);
-
-  const totalIncome = incomeAgg[0]?.total || 0;
-  const totalExpense = expenseAgg[0]?.total || 0;
-  const savings = totalIncome - totalExpense;
-
-  const highestExpenseCategory = expenseByCategory[0] ? {
-    category: expenseByCategory[0]._id,
-    total: expenseByCategory[0].total,
-  } : null;
-
-  const highestIncomeSource = incomeByCategory[0] ? {
-    category: incomeByCategory[0]._id,
-    total: incomeByCategory[0].total,
-  } : null;
-
+  const totalIncome = total(incomeRows);
+  const totalExpense = total(expenseRows);
+  const expenseByCategory = categories(expenseRows);
+  const incomeByCategory = categories(incomeRows);
   return {
-    period: { start, end, preset },
+    period: { ...range, preset: options.preset || 'month' },
     totalIncome,
     totalExpense,
-    savings,
+    savings: totalIncome - totalExpense,
     incomeAfterSavings: totalIncome - cashflow.deposits + cashflow.withdrawals,
     loanCashflow,
     availableMoney: calculateAvailableMoney(totalIncome, totalExpense, cashflow, loanCashflow),
-    highestExpenseCategory,
-    highestIncomeSource,
-    expenseByCategory: expenseByCategory.map((c) => ({ category: c._id, total: c.total })),
-    incomeByCategory: incomeByCategory.map((c) => ({ category: c._id, total: c.total })),
+    highestExpenseCategory: expenseByCategory[0] || null,
+    highestIncomeSource: incomeByCategory[0] || null,
+    expenseByCategory,
+    incomeByCategory,
+    incomeCount,
+    expenseCount,
+    transactionCount: incomeCount + expenseCount,
+    averageExpense: expenseCount ? totalExpense / expenseCount : 0,
+    averageMonthlyExpense: totalExpense / match.monthCount,
+    // This is unspent earned income; savings transfers and loans are separate.
+    retainedIncomeRate: totalIncome > 0 ? ((totalIncome - totalExpense) / totalIncome) * 100 : null,
   };
 };
 
-const getMonthlyBreakdown = async (userId, { months = 12 }) => {
-  const now = new Date();
-  const startIndex = getYearMonthIndex(now.getFullYear(), now.getMonth() + 1) - (months - 1);
-  const endIndex = getYearMonthIndex(now.getFullYear(), now.getMonth() + 1);
-
+const getMonthlyBreakdown = async (userId, options = {}) => {
+  const range = getReportBounds(options.preset || options.startDate ? options : { ...options, months: options.months || 12 });
+  const match = buildReportMatches(buildOwnerScope(userId), options, range);
+  if (match.monthCount > 24) throw new ApiError(400, 'Choose a range of 24 months or fewer for monthly statistics.');
   const [incomeMonthly, expenseMonthly] = await Promise.all([
     Income.aggregate([
-      {
-        $match: {
-          ...buildOwnerScope(userId),
-          $expr: {
-            $and: [
-              { $gte: [{ $add: [{ $multiply: ['$year', 12] }, '$month'] }, startIndex] },
-              { $lte: [{ $add: [{ $multiply: ['$year', 12] }, '$month'] }, endIndex] },
-            ],
-          },
-        },
-      },
+      { $match: match.income },
       { $group: { _id: { year: '$year', month: '$month' }, total: { $sum: '$amount' } } },
     ]),
     Expense.aggregate([
-      { $match: { date: { $gte: new Date(now.getFullYear(), now.getMonth() - (months - 1), 1) }, ...buildOwnerScope(userId) } },
+      { $match: match.expense },
       { $group: { _id: { year: { $year: '$date' }, month: { $month: '$date' } }, total: { $sum: '$amount' } } },
     ]),
   ]);
-
-  const incomeMap = Object.fromEntries(incomeMonthly.map((m) => [`${m._id.year}-${m._id.month}`, m.total]));
-  const expenseMap = Object.fromEntries(expenseMonthly.map((m) => [`${m._id.year}-${m._id.month}`, m.total]));
-
-  const result = [];
-  for (let i = months - 1; i >= 0; i--) {
-    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-    const key = `${d.getFullYear()}-${d.getMonth() + 1}`;
-    const income = incomeMap[key] || 0;
-    const expense = expenseMap[key] || 0;
-    result.push({
-      label: d.toLocaleString('en-US', { month: 'short', year: '2-digit' }),
-      month: d.getMonth() + 1,
-      year: d.getFullYear(),
-      income,
-      expense,
-      savings: income - expense,
-    });
-  }
-
-  return result;
+  const toMap = (rows) => new Map(rows.map((row) => [`${row._id.year}-${row._id.month}`, row.total]));
+  const incomeMap = toMap(incomeMonthly);
+  const expenseMap = toMap(expenseMonthly);
+  return Array.from({ length: match.monthCount }, (_, index) => {
+    const date = new Date(Date.UTC(range.start.getUTCFullYear(), range.start.getUTCMonth() + index, 1));
+    const key = `${date.getUTCFullYear()}-${date.getUTCMonth() + 1}`;
+    const income = incomeMap.get(key) || 0;
+    const expense = expenseMap.get(key) || 0;
+    return {
+      label: date.toLocaleString('en-US', { month: 'short', year: '2-digit', timeZone: 'UTC' }),
+      month: date.getUTCMonth() + 1,
+      year: date.getUTCFullYear(),
+      income, expense, savings: income - expense,
+    };
+  });
 };
 
 export const reportsService = { getSummary, getMonthlyBreakdown };
