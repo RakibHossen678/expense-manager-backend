@@ -212,7 +212,7 @@ const getDashboardSummary = async (userId) => {
     sumIncomeForMonth(userId, monthStart.getMonth() + 1, monthStart.getFullYear()),
     sumAmount(Expense, userId, { start: monthStart, end: monthEnd }),
     getHighestExpenseCategory(userId),
-    Expense.find(buildOwnerScope(userId)).sort({ date: -1 }).limit(RECENT_LIMIT),
+    Expense.find(buildOwnerScope(userId)).sort({ date: -1, createdAt: -1, _id: -1 }).limit(RECENT_LIMIT),
     Income.find(buildOwnerScope(userId)).sort({ createdAt: -1 }).limit(RECENT_LIMIT),
     getMonthlySummary(userId, 6),
     getSavingsSnapshot(userId),

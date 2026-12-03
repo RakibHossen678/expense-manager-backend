@@ -82,6 +82,8 @@ const expenseSchema = new mongoose.Schema({
 // Supports monthwise browsing plus category filtering.
 expenseSchema.index({ year: 1, month: 1 });
 expenseSchema.index({ category: 1 });
+// Backdated entries are sorted before pagination using their expense date.
+expenseSchema.index({ createdBy: 1, date: -1, createdAt: -1, _id: -1 });
 expenseSchema.index({ createdBy: 1, year: -1, month: -1, createdAt: -1 });
 
 expenseSchema.plugin(baseModelPlugin);
@@ -95,8 +97,8 @@ expenseSchema.set('toJSON', {
     if ((!ret.month || !ret.year) && ret.date) {
       const date = new Date(ret.date);
       if (!Number.isNaN(date.getTime())) {
-        ret.month = ret.month || date.getMonth() + 1;
-        ret.year = ret.year || date.getFullYear();
+        ret.month = ret.month || date.getUTCMonth() + 1;
+        ret.year = ret.year || date.getUTCFullYear();
       }
     }
 

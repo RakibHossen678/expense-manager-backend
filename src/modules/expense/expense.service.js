@@ -23,8 +23,8 @@ const normalizeExpenseDoc = (doc) => {
   if ((!normalized.month || !normalized.year) && normalized.date) {
     const date = new Date(normalized.date);
     if (!Number.isNaN(date.getTime())) {
-      normalized.month = normalized.month || date.getMonth() + 1;
-      normalized.year = normalized.year || date.getFullYear();
+      normalized.month = normalized.month || date.getUTCMonth() + 1;
+      normalized.year = normalized.year || date.getUTCFullYear();
     }
   }
 
@@ -46,9 +46,9 @@ const normalizeExpensePayload = (payload) => {
   if (payload.date) {
     const date = new Date(payload.date);
     if (!Number.isNaN(date.getTime())) {
-      normalized.month = normalized.month || date.getMonth() + 1;
-      normalized.year = normalized.year || date.getFullYear();
-      normalized.date = normalized.date || date;
+      normalized.month = date.getUTCMonth() + 1;
+      normalized.year = date.getUTCFullYear();
+      normalized.date = date;
     }
   }
 
@@ -129,7 +129,7 @@ const getAll = async (userId, query) => {
   const { page, limit, skip } = buildPagination(query);
 
   const [items, totalCount] = await Promise.all([
-    Expense.find(filter).sort({ year: -1, month: -1, createdAt: -1 }).skip(skip).limit(limit).lean(),
+    Expense.find(filter).sort({ date: -1, createdAt: -1, _id: -1 }).skip(skip).limit(limit).lean(),
     Expense.countDocuments(filter),
   ]);
 
