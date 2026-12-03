@@ -9,8 +9,8 @@ const emailField = body('email')
 const passwordField = body('password')
   .isString()
   .withMessage('Password is required')
-  .isLength({ min: 8 })
-  .withMessage('Password must be at least 8 characters long');
+  .isLength({ min: 8, max: 128 })
+  .withMessage('Password must be between 8 and 128 characters long');
 
 const otpField = body('otp')
   .isString()

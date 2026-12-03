@@ -20,6 +20,9 @@ const getTransporter = () => {
     host: env.BREVO_SMTP_HOST,
     port: env.BREVO_SMTP_PORT,
     secure: env.BREVO_SMTP_PORT === 465,
+    requireTLS: true,
+    disableFileAccess: true,
+    disableUrlAccess: true,
     auth: {
       user: env.BREVO_SMTP_USER,
       pass: env.BREVO_SMTP_PASS,

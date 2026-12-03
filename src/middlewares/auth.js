@@ -7,7 +7,8 @@ const getBearerToken = (authorizationHeader) => {
     return null;
   }
 
-  const [scheme, token] = authorizationHeader.split(' ');
+  if (typeof authorizationHeader !== 'string' || authorizationHeader.trim().split(/\s+/).length !== 2) return null;
+  const [scheme, token] = authorizationHeader.trim().split(/\s+/);
   if (scheme?.toLowerCase() !== 'bearer' || !token) {
     return null;
   }

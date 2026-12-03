@@ -7,7 +7,7 @@ import { ApiError } from '../../errors/ApiError.js';
 import { getReportBounds, buildReportMatches } from './reportFilters.js';
 
 const buildOwnerScope = (userId) => ({
-  $or: [{ createdBy: mongoose.Types.ObjectId.isValid(userId) ? new mongoose.Types.ObjectId(userId) : userId }, { createdBy: null }],
+  createdBy: mongoose.Types.ObjectId.isValid(userId) ? new mongoose.Types.ObjectId(userId) : userId,
 });
 const categoryTotals = (Model, match) => Model.aggregate([
   { $match: match },

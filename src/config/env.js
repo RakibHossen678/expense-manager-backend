@@ -14,6 +14,7 @@ if (missing.length > 0) {
 
 export const env = {
   PORT: process.env.PORT || 5000,
+  TRUST_PROXY: process.env.TRUST_PROXY || '',
   NODE_ENV: process.env.NODE_ENV || 'development',
   MONGO_URI: process.env.MONGO_URI,
   AUTH_SECRET: process.env.AUTH_SECRET,

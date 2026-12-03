@@ -1,3 +1,4 @@
+import { pickFields } from '../../helper/utils/inputSecurity.js';
 import { SavingsGoal } from './savingsGoal.model.js';
 import { ApiError } from '../../errors/ApiError.js';
 import { buildDocumentIdentityFilter, buildPublicId } from '../../helper/utils/publicId.js';
@@ -43,7 +44,7 @@ const getAll = async (userId, query = {}, averageMonthlySavings = 0) => {
 const getById = async (userId, id) => enrichGoal(await findSavingsGoal(userId, id));
 
 const normalizePayload = async (userId, payload) => {
-  const normalized = { ...payload };
+  const normalized = pickFields(payload, ['name', 'targetAmount', 'currentAmount', 'targetDate', 'priority', 'account', 'status', 'description']);
   if ('account' in normalized) {
     normalized.account = normalized.account ? (await findSavingsAccount(userId, normalized.account))._id : null;
   }
@@ -67,7 +68,7 @@ const create = async (userId, payload) => {
 const update = async (userId, id, payload) => {
   const current = await findSavingsGoal(userId, id);
   const normalized = await normalizePayload(userId, {
-    ...payload,
+    ...pickFields(payload, ['name', 'targetAmount', 'currentAmount', 'targetDate', 'priority', 'account', 'status', 'description']),
     targetAmount: payload.targetAmount ?? current.targetAmount,
     currentAmount: payload.currentAmount ?? current.currentAmount,
   });

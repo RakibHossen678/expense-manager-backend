@@ -19,7 +19,7 @@ const asObjectId = (value) => {
 };
 
 const buildOwnerScope = (userId) => ({
-  $or: [{ createdBy: asObjectId(userId) }, { createdBy: null }],
+  createdBy: asObjectId(userId),
 });
 
 const getMonthBounds = (date = new Date()) => {

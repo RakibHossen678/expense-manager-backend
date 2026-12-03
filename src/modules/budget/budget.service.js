@@ -1,3 +1,4 @@
+import { pickFields } from '../../helper/utils/inputSecurity.js';
 import mongoose from 'mongoose';
 import { Budget } from './budget.model.js';
 import { Expense } from '../expense/expense.model.js';
@@ -19,7 +20,7 @@ const getMonthBounds = (month, year) => {
 };
 
 const buildOwnerScope = (userId) => ({
-  $or: [{ createdBy: asObjectId(userId) }, { createdBy: null }],
+  createdBy: asObjectId(userId),
 });
 
 /**
@@ -78,7 +79,7 @@ const create = async (userId, payload) => {
   // Normalize an absent/empty category to null so the unique index
   // (category, month, year) correctly treats it as the "overall" budget.
   const normalized = {
-    ...payload,
+    ...pickFields(payload, ['category', 'amount', 'month', 'year']),
     category: payload.category || null,
     publicId: await buildPublicId('budget', 'BUD'),
     createdBy: userId,
@@ -100,7 +101,7 @@ const create = async (userId, payload) => {
 };
 
 const update = async (userId, id, payload) => {
-  const normalized = { ...payload };
+  const normalized = pickFields(payload, ['category', 'amount', 'month', 'year']);
   if ('category' in payload) normalized.category = payload.category || null;
   normalized.createdBy = userId;
 

@@ -1,5 +1,7 @@
 import express from 'express';
 import compression from 'compression';
+import { env } from './config/env.js';
+import { validateInputShape } from './helper/utils/inputSecurity.js';
 
 import { corsMiddleware } from './middlewares/cors.js';
 import { securityHeaders } from './middlewares/securityHeaders.js';
@@ -18,9 +20,8 @@ app.get('/', (req, res) => {
   });
 });
 
-// Trust the first proxy hop (needed for correct req.ip behind a reverse
-// proxy / load balancer in production, which rate limiting depends on).
-app.set('trust proxy', 1);
+// Trust only the explicitly configured proxy topology; direct deployments trust no forwarded IPs.
+app.set('trust proxy', /^\d+$/.test(env.TRUST_PROXY) ? Number(env.TRUST_PROXY) : env.TRUST_PROXY || false);
 
 // Security headers, tuned for a JSON API
 app.use(securityHeaders);
@@ -34,16 +35,16 @@ app.use(compression());
 // Request logging
 app.use(requestLogger);
 
-// Body parsing — 1mb is generous headroom for this app's payloads
-// (income/expense entries are small JSON objects, never file uploads)
-app.use(express.json({ limit: '1mb' }));
-app.use(express.urlencoded({ extended: true, limit: '1mb' }));
-
-// Rate limiting — applied at the API boundary, before routes
+// Limit request cost before parsing small financial payloads.
 app.use('/api', apiRateLimiter);
+app.use(express.json({ limit: '32kb', inflate: false }));
+app.use(express.urlencoded({ extended: false, limit: '32kb', parameterLimit: 50, inflate: false }));
+
+// Reject database operators and ambiguous input before validation and routing.
+app.use('/api', validateInputShape);
 
 // API routes
-app.use('/api', apiRoutes);
+app.use('/api', (req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); }, apiRoutes);
 
 // 404 handler — must come after all routes
 app.use(notFoundHandler);

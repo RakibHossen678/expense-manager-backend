@@ -30,3 +30,11 @@ export const writeRateLimiter = rateLimit({
     message: 'Too many write requests. Please slow down.',
   },
 });
+
+export const authRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 15,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { success: false, message: 'Too many authentication attempts. Try again later.' },
+});

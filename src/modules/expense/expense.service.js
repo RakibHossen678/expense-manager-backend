@@ -1,3 +1,4 @@
+import { pickFields, literalSearch } from '../../helper/utils/inputSecurity.js';
 import mongoose from 'mongoose';
 import { Expense } from './expense.model.js';
 import { ApiError } from '../../errors/ApiError.js';
@@ -5,7 +6,7 @@ import { buildDocumentIdentityFilter, buildPublicId } from '../../helper/utils/p
 import { buildPagination, buildPaginationMeta } from '../../helper/utils/queryBuilder.js';
 
 const buildOwnerScope = (userId) => ({
-  $or: [{ createdBy: userId }, { createdBy: null }],
+  createdBy: userId,
 });
 
 const parseDateInput = (value) => {
@@ -32,7 +33,7 @@ const normalizeExpenseDoc = (doc) => {
 };
 
 const normalizeExpensePayload = (payload) => {
-  const normalized = { ...payload };
+  const normalized = pickFields(payload, ['title', 'amount', 'category', 'month', 'year', 'date', 'description', 'notes']);
 
   if (normalized.month !== undefined && normalized.month !== null && normalized.month !== '') {
     normalized.month = Number(normalized.month);
@@ -59,7 +60,7 @@ const buildExpenseListFilter = (query) => {
   const andConditions = [];
 
   if (search) {
-    const regex = new RegExp(search.trim(), 'i');
+    const regex = literalSearch(search);
     andConditions.push({ $or: [{ title: regex }, { category: regex }, { notes: regex }] });
   }
 
@@ -74,10 +75,10 @@ const buildExpenseListFilter = (query) => {
       if (start) start.setHours(0, 0, 0, 0);
       if (end) end.setHours(23, 59, 59, 999);
       andConditions.push({
-        date: {
+        date: mongoose.trusted({
           ...(start ? { $gte: start } : {}),
           ...(end ? { $lte: end } : {}),
-        },
+        }),
       });
     }
   }

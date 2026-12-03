@@ -7,6 +7,9 @@ import { ApiError } from '../errors/ApiError.js';
  */
 const normalizeError = (err) => {
   if (err instanceof ApiError) return err;
+  if (err.type === 'entity.too.large') return new ApiError(413, 'Request body is too large');
+  if (err.type === 'entity.parse.failed') return new ApiError(400, 'Invalid JSON request body');
+  if (err.type === 'encoding.unsupported') return new ApiError(415, 'Compressed request bodies are not supported');
 
   // Mongoose validation error (e.g. required field missing, enum mismatch)
   if (err.name === 'ValidationError') {

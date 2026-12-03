@@ -1,3 +1,4 @@
+import { pickFields } from '../../helper/utils/inputSecurity.js';
 import mongoose from 'mongoose';
 import { Category } from './category.model.js';
 import { ApiError } from '../../errors/ApiError.js';
@@ -31,14 +32,14 @@ const getById = async (userId, id) => {
 
 const create = async (userId, payload) => {
   return Category.create({
-    ...payload,
+    ...pickFields(payload, ['name', 'type', 'icon', 'color']),
     createdBy: userId,
     publicId: await buildPublicId('category', 'CAT'),
   });
 };
 
 const update = async (userId, id, payload) => {
-  const safePayload = { ...payload };
+  const safePayload = pickFields(payload, ['name', 'type', 'icon', 'color']);
   delete safePayload.publicId;
   safePayload.createdBy = userId;
 

@@ -1,22 +1,24 @@
 import crypto from 'node:crypto';
+import { promisify } from 'node:util';
+const scrypt = promisify(crypto.scrypt);
 import mongoose from 'mongoose';
 import { baseModelPlugin } from '../../utils/baseModelPlugin.js';
 
 const PASSWORD_SALT_BYTES = 16;
 const PASSWORD_KEY_LENGTH = 64;
 
-const hashPassword = (password, salt = crypto.randomBytes(PASSWORD_SALT_BYTES).toString('hex')) => {
-  const derivedKey = crypto.scryptSync(password, salt, PASSWORD_KEY_LENGTH).toString('hex');
+const hashPassword = async (password, salt = crypto.randomBytes(PASSWORD_SALT_BYTES).toString('hex')) => {
+  const derivedKey = (await scrypt(password, salt, PASSWORD_KEY_LENGTH)).toString('hex');
   return `${salt}:${derivedKey}`;
 };
 
-const verifyPassword = (password, storedPassword) => {
+const verifyPassword = async (password, storedPassword) => {
   const [salt, expectedHash] = String(storedPassword || '').split(':');
   if (!salt || !expectedHash) {
     return false;
   }
 
-  const derivedKey = crypto.scryptSync(password, salt, PASSWORD_KEY_LENGTH).toString('hex');
+  const derivedKey = (await scrypt(password, salt, PASSWORD_KEY_LENGTH)).toString('hex');
   const actualBuffer = Buffer.from(derivedKey);
   const expectedBuffer = Buffer.from(expectedHash);
 
@@ -59,6 +61,8 @@ const userSchema = new mongoose.Schema(
       default: 0,
       min: 0,
     },
+    passwordResetOtpAttempts: { type: Number, default: 0, select: false },
+    passwordResetRequestedAt: { type: Date, default: null, select: false },
     passwordResetOtpHash: {
       type: String,
       select: false,
@@ -75,8 +79,8 @@ const userSchema = new mongoose.Schema(
 
 userSchema.plugin(baseModelPlugin);
 
-userSchema.methods.setPassword = function setPassword(password) {
-  this.passwordHash = hashPassword(password);
+userSchema.methods.setPassword = async function setPassword(password) {
+  this.passwordHash = await hashPassword(password);
 };
 
 userSchema.methods.verifyPassword = function checkPassword(password) {

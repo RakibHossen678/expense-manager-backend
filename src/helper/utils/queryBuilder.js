@@ -1,3 +1,4 @@
+import { literalSearch } from './inputSecurity.js';
 import { PAGINATION } from '../../constants/pagination.js';
 
 /**
@@ -15,7 +16,7 @@ export const buildListFilter = (query) => {
   const filter = {};
 
   if (search) {
-    const regex = new RegExp(search.trim(), 'i');
+    const regex = literalSearch(search);
     filter.$or = [{ title: regex }, { category: regex }, { notes: regex }];
   }
 

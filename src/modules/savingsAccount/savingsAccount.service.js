@@ -1,3 +1,4 @@
+import { pickFields } from '../../helper/utils/inputSecurity.js';
 import mongoose from 'mongoose';
 import { SavingsAccount } from './savingsAccount.model.js';
 import { SavingsGoal } from '../savingsGoal/savingsGoal.model.js';
@@ -34,7 +35,7 @@ const getById = async (userId, id) => findSavingsAccount(userId, id);
 const create = async (userId, payload) => {
   try {
     return await SavingsAccount.create({
-      ...payload,
+      ...pickFields(payload, ['name', 'balance', 'color', 'icon', 'description']),
       publicId: await buildPublicId('savingsAccount', 'SAC'),
       createdBy: userId,
     });
@@ -50,7 +51,7 @@ const update = async (userId, id, payload) => {
   try {
     const account = await SavingsAccount.findOneAndUpdate(
       { $and: [buildOwnerScope(userId), buildDocumentIdentityFilter(id)] },
-      payload,
+      pickFields(payload, ['name', 'balance', 'color', 'icon', 'description']),
       { returnDocument: 'after', runValidators: true }
     );
     if (!account) throw new ApiError(404, 'Savings account not found');

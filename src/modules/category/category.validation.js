@@ -21,9 +21,14 @@ const idParamRule = param('id')
   .matches(/^(?:[A-Z]{2,5}\d+|[0-9a-fA-F]{24})$/)
   .withMessage('Invalid category id');
 
+const appearanceRules = () => [
+  body('icon').optional().isString().bail().matches(/^[A-Za-z][A-Za-z0-9]{0,39}$/).withMessage('Invalid icon'),
+  body('color').optional().isString().bail().matches(/^#[0-9a-fA-F]{6}$/).withMessage('Color must be a six-digit hex color'),
+];
+
 export const categoryValidation = {
-  create: [nameRule, typeRule],
-  update: [idParamRule, nameRule.optional(), typeRule.optional()],
+  create: [nameRule, typeRule, ...appearanceRules()],
+  update: [idParamRule, nameRule.optional(), typeRule.optional(), ...appearanceRules()],
   remove: [idParamRule],
   getById: [idParamRule],
 };

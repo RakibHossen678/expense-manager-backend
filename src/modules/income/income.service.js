@@ -1,3 +1,5 @@
+import mongoose from 'mongoose';
+import { pickFields, literalSearch } from '../../helper/utils/inputSecurity.js';
 import { Income } from './income.model.js';
 import { ApiError } from '../../errors/ApiError.js';
 import { buildDocumentIdentityFilter, buildPublicId } from '../../helper/utils/publicId.js';
@@ -8,7 +10,7 @@ import { getSavingsCashflow, calculateAvailableMoney } from '../savingsEntry/sav
 import { getLoanCashflow } from '../loan/loanCashflow.js';
 
 const buildOwnerScope = (userId) => ({
-  $or: [{ createdBy: userId }, { createdBy: null }],
+  createdBy: userId,
 });
 
 const parseDateInput = (value) => {
@@ -17,7 +19,7 @@ const parseDateInput = (value) => {
 };
 
 const normalizeIncomePayload = (payload) => {
-  const normalized = { ...payload };
+  const normalized = pickFields(payload, ['title', 'amount', 'category', 'month', 'year', 'date', 'description', 'notes']);
 
   if (normalized.month !== undefined && normalized.month !== null && normalized.month !== '') {
     normalized.month = Number(normalized.month);
@@ -45,7 +47,7 @@ const buildIncomeListFilter = (query) => {
   const andConditions = [];
 
   if (search) {
-    const regex = new RegExp(search.trim(), 'i');
+    const regex = literalSearch(search);
     andConditions.push({ $or: [{ title: regex }, { category: regex }, { notes: regex }] });
   }
 
@@ -73,10 +75,10 @@ const buildIncomeListFilter = (query) => {
         $or: [
           { month: monthNumber, year: yearNumber },
           {
-            date: {
+            date: mongoose.trusted({
               $gte: new Date(yearNumber, monthNumber - 1, 1),
               $lt: new Date(yearNumber, monthNumber, 1),
-            },
+            }),
           },
         ],
       });
@@ -87,7 +89,7 @@ const buildIncomeListFilter = (query) => {
     const amountFilter = {};
     if (minAmount) amountFilter.$gte = Number(minAmount);
     if (maxAmount) amountFilter.$lte = Number(maxAmount);
-    andConditions.push({ amount: amountFilter });
+    andConditions.push({ amount: mongoose.trusted(amountFilter) });
   }
 
   return andConditions.length ? { $and: andConditions } : {};
@@ -111,7 +113,7 @@ const getAll = async (userId, query) => {
   const year = Number(query.year);
   if (month >= 1 && month <= 12 && Number.isInteger(year)) {
     const range = { start: new Date(year, month - 1, 1), end: new Date(year, month, 1) };
-    const owner = { $or: [{ createdBy: asObjectId(userId) }, { createdBy: null }] };
+    const owner = { createdBy: asObjectId(userId) };
     const [incomeRows, expenseRows, cashflow, loanCashflow] = await Promise.all([
       Income.aggregate([{ $match: { ...owner, month, year } }, { $group: { _id: null, total: { $sum: '$amount' } } }]),
       Expense.aggregate([{ $match: { ...owner, date: { $gte: range.start, $lt: range.end } } }, { $group: { _id: null, total: { $sum: '$amount' } } }]),

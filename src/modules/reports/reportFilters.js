@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import { ApiError } from '../../errors/ApiError.js';
 
 const monthIndex = (date) => date.getUTCFullYear() * 12 + date.getUTCMonth();
@@ -36,14 +37,14 @@ export const buildReportMatches = (scope, options, range) => {
   const income = {
     ...scope,
     ...(options.incomeCategory ? { category: options.incomeCategory } : {}),
-    $expr: { $and: [
+    $expr: mongoose.trusted({ $and: [
       { $gte: [{ $add: [{ $multiply: ['$year', 12] }, '$month'] }, monthIndex(range.start) + 1] },
       { $lte: [{ $add: [{ $multiply: ['$year', 12] }, '$month'] }, monthIndex(lastDay) + 1] },
-    ] },
+    ] }),
   };
   const expense = {
     ...scope,
-    date: { $gte: range.start, $lt: range.end },
+    date: mongoose.trusted({ $gte: range.start, $lt: range.end }),
     ...(options.expenseCategory ? { category: options.expenseCategory } : {}),
   };
   return { income, expense, monthCount: monthIndex(lastDay) - monthIndex(range.start) + 1 };

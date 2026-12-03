@@ -53,7 +53,8 @@ export const createAuthToken = ({ userId, tokenVersion }) => {
 
 export const verifyAuthToken = (token) => {
   try {
-    const [encodedHeader, encodedPayload, signature] = String(token || '').split('.');
+    if (typeof token !== 'string' || token.length > 4096 || token.split('.').length !== 3) throw new ApiError(401, 'Invalid authentication token');
+    const [encodedHeader, encodedPayload, signature] = token.split('.');
 
     if (!encodedHeader || !encodedPayload || !signature) {
       throw new ApiError(401, 'Authentication required');
@@ -79,7 +80,8 @@ export const verifyAuthToken = (token) => {
     }
 
     const payload = JSON.parse(base64UrlDecode(encodedPayload));
-    if (!payload.exp || payload.exp * 1000 <= Date.now()) {
+    if (!payload || !/^[0-9a-f]{24}$/i.test(payload.sub) || !Number.isSafeInteger(payload.tokenVersion) || payload.tokenVersion < 0 || !Number.isSafeInteger(payload.exp) || !Number.isSafeInteger(payload.iat) || payload.iat > Date.now() / 1000 + 60 || payload.exp <= payload.iat) throw new ApiError(401, 'Invalid authentication token');
+    if (payload.exp * 1000 <= Date.now()) {
       throw new ApiError(401, 'Authentication token expired');
     }
 

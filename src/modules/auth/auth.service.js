@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import { ApiError } from '../../errors/ApiError.js';
 import { buildPublicId } from '../../helper/utils/publicId.js';
 import { createAuthToken } from '../../helper/utils/authToken.js';
@@ -21,13 +22,15 @@ const generateOtp = () => String(crypto.randomInt(0, 10 ** OTP_LENGTH)).padStart
 
 const hashOtp = (otp) => crypto.createHash('sha256').update(otp).digest('hex');
 
+const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[character]));
+
 const buildOtpEmail = ({ name, otp }) => ({
   subject: 'Your Expense Manager password reset OTP',
   text: `Hello ${name || 'there'}, your password reset OTP is ${otp}. It expires in ${OTP_TTL_MINUTES} minutes.`,
   html: `
     <div style="font-family:Arial,sans-serif;line-height:1.6;color:#111827">
       <h2 style="margin:0 0 12px">Password reset OTP</h2>
-      <p>Hello ${name || 'there'},</p>
+      <p>Hello ${escapeHtml(name || 'there')},</p>
       <p>Your one-time password is:</p>
       <div style="font-size:28px;letter-spacing:6px;font-weight:700;padding:16px 18px;border:1px solid #d1d5db;border-radius:12px;display:inline-block">${otp}</div>
       <p style="margin-top:16px">It expires in ${OTP_TTL_MINUTES} minutes.</p>
@@ -47,7 +50,7 @@ const register = async ({ name = '', email, password }) => {
     name,
     email,
   });
-  user.setPassword(password);
+  await user.setPassword(password);
 
   await user.save();
 
@@ -63,7 +66,7 @@ const register = async ({ name = '', email, password }) => {
 const login = async ({ email, password }) => {
   const user = await User.findOne({ email }).select('+passwordHash');
 
-  if (!user || !user.verifyPassword(password)) {
+  if (!user || !(await user.verifyPassword(password))) {
     throw new ApiError(401, 'Invalid email or password');
   }
 
@@ -86,75 +89,67 @@ const me = async (userId) => {
 };
 
 const logout = async (userId) => {
-  const user = await User.findById(userId);
-  if (!user) {
-    throw new ApiError(404, 'User not found');
-  }
-
-  user.tokenVersion += 1;
-  await user.save();
-
+  const result = await User.updateOne({ _id: userId }, { $inc: { tokenVersion: 1 } });
+  if (!result.matchedCount) throw new ApiError(404, 'User not found');
   return true;
 };
 
+const resetMessage = { message: 'If an account exists for that email, an OTP has been sent' };
+const invalidOtp = () => new ApiError(400, 'OTP is invalid or expired');
+
 const forgotPassword = async ({ email }) => {
-  const user = await User.findOne({ email });
-
-  if (!user) {
-    return {
-      message: 'If an account exists for that email, an OTP has been sent',
-    };
-  }
-
   const otp = generateOtp();
-  user.passwordResetOtpHash = hashOtp(otp);
-  user.passwordResetOtpExpiresAt = new Date(Date.now() + OTP_TTL_MINUTES * 60 * 1000);
-  await user.save();
-
-  const { subject, text, html } = buildOtpEmail({ name: user.name, otp });
+  const otpHash = hashOtp(otp);
+  const now = new Date();
+  const user = await User.findOneAndUpdate({
+    email,
+    $or: [
+      { passwordResetRequestedAt: null },
+      { passwordResetRequestedAt: mongoose.trusted({ $lt: new Date(now.getTime() - 60000) }) },
+    ],
+  }, { $set: {
+    passwordResetOtpHash: otpHash,
+    passwordResetOtpExpiresAt: new Date(now.getTime() + OTP_TTL_MINUTES * 60000),
+    passwordResetOtpAttempts: 0,
+    passwordResetRequestedAt: now,
+  } }, { returnDocument: 'after' });
+  if (!user) return resetMessage;
   try {
-    await sendMail({
-      to: user.email,
-      subject,
-      text,
-      html,
-    });
-  } catch (error) {
-    user.passwordResetOtpHash = null;
-    user.passwordResetOtpExpiresAt = null;
-    await user.save();
-    throw error;
+    await sendMail({ to: user.email, ...buildOtpEmail({ name: user.name, otp }) });
+  } catch {
+    await User.updateOne({ _id: user._id, passwordResetOtpHash: otpHash }, { $set: { passwordResetOtpHash: null, passwordResetOtpExpiresAt: null } });
+    // Keep the public response identical whether the account or mail service exists.
+    console.error('Password reset email could not be delivered');
   }
-
-  return {
-    message: 'If an account exists for that email, an OTP has been sent',
-  };
+  return resetMessage;
 };
 
 const resetPassword = async ({ email, otp, password }) => {
-  const user = await User.findOne({ email }).select('+passwordHash +passwordResetOtpHash +passwordResetOtpExpiresAt');
-
-  if (!user || !user.passwordResetOtpHash || !user.passwordResetOtpExpiresAt) {
-    throw new ApiError(400, 'OTP is invalid or expired');
-  }
-
-  if (user.passwordResetOtpExpiresAt.getTime() < Date.now()) {
-    user.passwordResetOtpHash = null;
-    user.passwordResetOtpExpiresAt = null;
-    await user.save();
-    throw new ApiError(400, 'OTP is invalid or expired');
-  }
-
-  if (hashOtp(otp) !== user.passwordResetOtpHash) {
-    throw new ApiError(400, 'OTP is invalid or expired');
-  }
-
-  user.setPassword(password);
-  user.passwordResetOtpHash = null;
-  user.passwordResetOtpExpiresAt = null;
-  user.tokenVersion += 1;
-  await user.save();
-
+  // Reserve an attempt atomically so parallel/distributed guesses cannot bypass the cap.
+  const user = await User.findOneAndUpdate({
+    email,
+    passwordResetOtpExpiresAt: mongoose.trusted({ $gt: new Date() }),
+    $or: [
+      { passwordResetOtpAttempts: mongoose.trusted({ $lt: 5 }) },
+      { passwordResetOtpAttempts: mongoose.trusted({ $exists: false }) },
+    ],
+  }, { $inc: { passwordResetOtpAttempts: 1 } }, { returnDocument: 'after' })
+    .select('+passwordResetOtpHash');
+  if (!user?.passwordResetOtpHash) throw invalidOtp();
+  const actual = Buffer.from(hashOtp(otp));
+  const expected = Buffer.from(user.passwordResetOtpHash);
+  if (actual.length !== expected.length || !crypto.timingSafeEqual(actual, expected)) throw invalidOtp();
+  const passwordHash = await User.hashPassword(password);
+  // Compare and consume the OTP in the same write; it cannot be replayed concurrently.
+  const updated = await User.findOneAndUpdate({
+    _id: user._id,
+    passwordResetOtpHash: user.passwordResetOtpHash,
+    passwordResetOtpExpiresAt: mongoose.trusted({ $gt: new Date() }),
+  }, {
+    $set: { passwordHash, passwordResetOtpHash: null, passwordResetOtpExpiresAt: null, passwordResetOtpAttempts: 0 },
+    $inc: { tokenVersion: 1 },
+  }, { returnDocument: 'after' });
+  if (!updated) throw invalidOtp();
   return true;
 };
 

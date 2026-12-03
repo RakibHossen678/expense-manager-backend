@@ -378,3 +378,23 @@ test('invalid and oversized analytics ranges are rejected before querying', asyn
   await assert.rejects(reportsService.getSummary(userId, { preset: 'custom', startDate: 'invalid', endDate: '2026-11-01' }), { statusCode: 400 });
   await assert.rejects(reportsService.getMonthlyBreakdown(userId, { preset: 'custom', startDate: '2020-01-01', endDate: '2026-12-31' }), { statusCode: 400 });
 });
+
+
+test('dashboard and report aggregates exclude ownerless and other-user records', async () => {
+  const now = new Date();
+  const month = now.getMonth() + 1;
+  const year = now.getFullYear();
+  const date = new Date(year, month - 1, 15, 12);
+  for (const [createdBy, income, expense] of [[userId, 1000, 100], [null, 9000, 4000], [otherUserId, 8000, 3000]]) {
+    seed(Income, { createdBy, title: 'Pay', amount: income, category: 'Salary', month, year });
+    seed(Expense, { createdBy, title: 'Food', amount: expense, category: 'Food', date });
+  }
+  const dashboard = await dashboardService.getDashboardSummary(userId);
+  const reports = await reportsService.getSummary(userId, { preset: 'month' });
+  assert.equal(dashboard.totalIncome, 1000);
+  assert.equal(dashboard.totalExpense, 100);
+  assert.equal(dashboard.currentMonthIncome, 1000);
+  assert.equal(reports.totalIncome, 1000);
+  assert.equal(reports.totalExpense, 100);
+  assert.equal(reports.transactionCount, 2);
+});
