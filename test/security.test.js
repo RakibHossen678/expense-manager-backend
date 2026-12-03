@@ -173,13 +173,15 @@ test('reset emails escape names, use a cooldown, and never send mail through the
 });
 
 
-test('server-generated date and income expressions survive query sanitization', () => {
+test('server-generated date and indexed income ranges survive query sanitization', () => {
   const range = getReportBounds({ preset: 'custom', startDate: '2026-11-01', endDate: '2026-11-30' });
   const filters = buildReportMatches({ createdBy: owner }, {}, range);
   mongoose.sanitizeFilter(filters.income);
   mongoose.sanitizeFilter(filters.expense);
-  assert.ok(filters.income.$expr.$and);
-  assert.equal(filters.income.$expr.$eq, undefined);
+  assert.equal(filters.income.year, 2026);
+  assert.equal(filters.income.month.$gte, 11);
+  assert.equal(filters.income.month.$lt, 12);
+  assert.equal(filters.income.month.$eq, undefined);
   assert.equal(filters.expense.date.$eq, undefined);
   assert.equal(filters.expense.date.$gte.toISOString(), '2026-11-01T00:00:00.000Z');
 });

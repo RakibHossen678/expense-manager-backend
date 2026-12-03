@@ -14,8 +14,8 @@ const asObjectId = (value) => {
 };
 
 const getMonthBounds = (month, year) => {
-  const start = new Date(year, month - 1, 1);
-  const end = new Date(year, month, 1);
+  const start = new Date(Date.UTC(year, month - 1, 1));
+  const end = new Date(Date.UTC(year, month, 1));
   return { start, end };
 };
 
@@ -44,8 +44,7 @@ const getSpentAmount = async (userId, month, year, category) => {
  * progress percentage (for progress bars), and an exceeded flag (for the
  * spec's "budget exceeded warning").
  */
-const enrichBudget = async (userId, budget) => {
-  const spent = await getSpentAmount(userId, budget.month, budget.year, budget.category);
+const budgetWithSpend = (budget, spent) => {
   const remaining = budget.amount - spent;
   const progress = Math.min((spent / budget.amount) * 100, 100);
 
@@ -58,13 +57,32 @@ const enrichBudget = async (userId, budget) => {
   };
 };
 
+const enrichBudget = async (userId, budget) => budgetWithSpend(
+  budget, await getSpentAmount(userId, budget.month, budget.year, budget.category),
+);
+
 const getAll = async (userId, query) => {
   const filter = buildOwnerScope(userId);
   if (query.month) filter.month = Number(query.month);
   if (query.year) filter.year = Number(query.year);
 
   const budgets = await Budget.find(filter).sort({ year: -1, month: -1, category: 1 });
-  return Promise.all(budgets.map((budget) => enrichBudget(userId, budget)));
+  if (!budgets.length) return [];
+  const months = new Map(budgets.map(({ month, year }) => [`${year}-${month}`, getMonthBounds(month, year)]));
+  // One aggregate for every budget, including overall and category budgets.
+  const rows = await Expense.aggregate([
+    { $match: { ...buildOwnerScope(userId), $or: [...months.values()].map(({ start, end }) => ({ date: { $gte: start, $lt: end } })) } },
+    { $group: { _id: { year: { $year: '$date' }, month: { $month: '$date' }, category: '$category' }, total: { $sum: '$amount' } } },
+  ]);
+  const totals = new Map();
+  for (const row of rows) {
+    const { year, month, category } = row._id;
+    const key = JSON.stringify([year, month, category]);
+    const overall = JSON.stringify([year, month, null]);
+    totals.set(key, (totals.get(key) || 0) + row.total);
+    if (key !== overall) totals.set(overall, (totals.get(overall) || 0) + row.total);
+  }
+  return budgets.map((budget) => budgetWithSpend(budget, totals.get(JSON.stringify([budget.year, budget.month, budget.category])) || 0));
 };
 
 const getById = async (userId, id) => {

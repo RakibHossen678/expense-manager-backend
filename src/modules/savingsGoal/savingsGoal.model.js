@@ -70,6 +70,8 @@ savingsGoalSchema.pre('save', function updateCompletion() {
   }
 });
 
+savingsGoalSchema.index({ createdBy: 1, createdAt: -1 });
+
 savingsGoalSchema.plugin(baseModelPlugin);
 
 export const SavingsGoal = mongoose.model('SavingsGoal', savingsGoalSchema);

@@ -64,6 +64,8 @@ const savingsEntrySchema = new mongoose.Schema({
   },
 });
 
+savingsEntrySchema.index({ createdBy: 1, date: -1, createdAt: -1 });
+
 savingsEntrySchema.plugin(baseModelPlugin);
 
 export const SavingsEntry = mongoose.model('SavingsEntry', savingsEntrySchema);

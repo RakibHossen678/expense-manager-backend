@@ -1,3 +1,4 @@
+import { buildIncomeMonthRange } from '../reports/reportFilters.js';
 import mongoose from 'mongoose';
 import { Income } from '../income/income.model.js';
 import { Expense } from '../expense/expense.model.js';
@@ -6,7 +7,7 @@ import { SavingsAccount } from '../savingsAccount/savingsAccount.model.js';
 import { SavingsGoal } from '../savingsGoal/savingsGoal.model.js';
 import { SavingsEntry } from '../savingsEntry/savingsEntry.model.js';
 import { getSavingsCashflow, calculateAvailableMoney } from '../savingsEntry/savingsCashflow.js';
-import { getLoanCashflow } from '../loan/loanCashflow.js';
+import { getLoanCashflowRecords, summarizeLoanCashflow } from '../loan/loanCashflow.js';
 
 const RECENT_LIMIT = 3;
 
@@ -23,8 +24,8 @@ const buildOwnerScope = (userId) => ({
 });
 
 const getMonthBounds = (date = new Date()) => {
-  const start = new Date(date.getFullYear(), date.getMonth(), 1);
-  const end = new Date(date.getFullYear(), date.getMonth() + 1, 1);
+  const start = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1));
+  const end = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1));
   return { start, end };
 };
 
@@ -43,14 +44,6 @@ const sumAmount = async (Model, userId, dateRange = null) => {
   };
   const result = await Model.aggregate([
     { $match: match },
-    { $group: { _id: null, total: { $sum: '$amount' } } },
-  ]);
-  return result[0]?.total || 0;
-};
-
-const sumIncomeForMonth = async (userId, month, year) => {
-  const result = await Income.aggregate([
-    { $match: { month, year, ...buildOwnerScope(userId) } },
     { $group: { _id: null, total: { $sum: '$amount' } } },
   ]);
   return result[0]?.total || 0;
@@ -78,11 +71,12 @@ const getHighestExpenseCategory = async (userId) => {
  */
 const getMonthlySummary = async (userId, months = 6) => {
   const now = new Date();
-  const rangeStart = new Date(now.getFullYear(), now.getMonth() - (months - 1), 1);
+  const rangeStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - (months - 1), 1));
 
+  const rangeEnd = getMonthBounds(now).end;
   const [incomeByMonth, expenseByMonth] = await Promise.all([
     Income.aggregate([
-      { $match: buildOwnerScope(userId) },
+      { $match: { ...buildOwnerScope(userId), ...buildIncomeMonthRange({ start: rangeStart, end: rangeEnd }) } },
       {
         $group: {
           _id: { year: '$year', month: '$month' },
@@ -91,7 +85,7 @@ const getMonthlySummary = async (userId, months = 6) => {
       },
     ]),
     Expense.aggregate([
-      { $match: { date: { $gte: rangeStart }, ...buildOwnerScope(userId) } },
+      { $match: { date: { $gte: rangeStart, $lt: rangeEnd }, ...buildOwnerScope(userId) } },
       {
         $group: {
           _id: { year: { $year: '$date' }, month: { $month: '$date' } },
@@ -106,14 +100,14 @@ const getMonthlySummary = async (userId, months = 6) => {
 
   const summary = [];
   for (let i = months - 1; i >= 0; i -= 1) {
-    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-    const key = `${d.getFullYear()}-${d.getMonth() + 1}`;
+    const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1));
+    const key = `${d.getUTCFullYear()}-${d.getUTCMonth() + 1}`;
     const income = incomeMap.get(key) || 0;
     const expense = expenseMap.get(key) || 0;
     summary.push({
-      year: d.getFullYear(),
-      month: d.getMonth() + 1,
-      label: d.toLocaleString('en-US', { month: 'short' }),
+      year: d.getUTCFullYear(),
+      month: d.getUTCMonth() + 1,
+      label: d.toLocaleString('en-US', { month: 'short', timeZone: 'UTC' }),
       income,
       expense,
       savings: income - expense,
@@ -131,25 +125,24 @@ const getMonthlySummary = async (userId, months = 6) => {
  */
 const getBudgetRemaining = async (userId, currentMonthExpense) => {
   const now = new Date();
-  const overallBudget = await Budget.findOne({
+  const [overallBudget, spent] = await Promise.all([Budget.findOne({
     category: null,
-    month: now.getMonth() + 1,
-    year: now.getFullYear(),
+    month: now.getUTCMonth() + 1,
+    year: now.getUTCFullYear(),
     ...buildOwnerScope(userId),
-  });
+  }), currentMonthExpense]);
 
   if (!overallBudget) return null;
 
   return {
     budgetAmount: overallBudget.amount,
-    spent: currentMonthExpense,
-    remaining: overallBudget.amount - currentMonthExpense,
-    isExceeded: currentMonthExpense > overallBudget.amount,
+    spent,
+    remaining: overallBudget.amount - spent,
+    isExceeded: spent > overallBudget.amount,
   };
 };
 
-const getSavingsSnapshot = async (userId) => {
-  const { start, end } = getMonthBounds();
+const getSavingsSnapshot = async (userId, cashflowPromise) => {
   const [totalSavingsRows, allGoals, monthlySavingsRows, recentSavingsActivity] =
     await Promise.all([
       SavingsAccount.aggregate([
@@ -157,10 +150,7 @@ const getSavingsSnapshot = async (userId) => {
         { $group: { _id: null, total: { $sum: '$balance' } } },
       ]),
       SavingsGoal.find({ createdBy: asObjectId(userId) }).sort({ createdAt: -1 }).limit(20),
-      SavingsEntry.aggregate([
-        { $match: { date: { $gte: start, $lt: end }, ...buildOwnerScope(userId) } },
-        { $group: { _id: '$type', total: { $sum: '$amount' } } },
-      ]),
+      cashflowPromise,
       SavingsEntry.find(buildOwnerScope(userId))
         .populate('account')
         .populate('goal')
@@ -168,9 +158,7 @@ const getSavingsSnapshot = async (userId) => {
         .limit(3),
     ]);
 
-  const deposits = monthlySavingsRows.find((row) => row._id === 'deposit')?.total || 0;
-  const withdrawals = monthlySavingsRows.find((row) => row._id === 'withdrawal')?.total || 0;
-  const spending = monthlySavingsRows.find((row) => row._id === 'spend')?.total || 0;
+  const { deposits, withdrawals, spending } = monthlySavingsRows;
   const visibleGoals = allGoals.filter((goal) => ['active', 'completed'].includes(goal.status)).slice(0, 3);
 
   return {
@@ -192,11 +180,11 @@ const getSavingsSnapshot = async (userId) => {
 const getDashboardSummary = async (userId) => {
   const { start: monthStart, end: monthEnd } = getMonthBounds();
 
+  const monthlyCashflowPromise = getSavingsCashflow(userId, { start: monthStart, end: monthEnd });
+  const monthlySummaryPromise = getMonthlySummary(userId, 6);
   const [
     totalIncome,
     totalExpense,
-    currentMonthIncome,
-    currentMonthExpense,
     highestExpenseCategory,
     recentExpenses,
     recentIncome,
@@ -204,26 +192,26 @@ const getDashboardSummary = async (userId) => {
     savingsSnapshot,
     cashflow,
     monthlyCashflow,
-    loanCashflow,
-    monthlyLoanCashflow,
+    loanRows,
+    budgetRemaining,
   ] = await Promise.all([
     sumAmount(Income, userId),
     sumAmount(Expense, userId),
-    sumIncomeForMonth(userId, monthStart.getMonth() + 1, monthStart.getFullYear()),
-    sumAmount(Expense, userId, { start: monthStart, end: monthEnd }),
     getHighestExpenseCategory(userId),
     Expense.find(buildOwnerScope(userId)).sort({ date: -1, createdAt: -1, _id: -1 }).limit(RECENT_LIMIT),
     Income.find(buildOwnerScope(userId)).sort({ createdAt: -1 }).limit(RECENT_LIMIT),
-    getMonthlySummary(userId, 6),
-    getSavingsSnapshot(userId),
+    monthlySummaryPromise,
+    getSavingsSnapshot(userId, monthlyCashflowPromise),
     getSavingsCashflow(userId),
-    getSavingsCashflow(userId, { start: monthStart, end: monthEnd }),
-    getLoanCashflow(userId),
-    getLoanCashflow(userId, { start: monthStart, end: monthEnd }),
+    monthlyCashflowPromise,
+    getLoanCashflowRecords(userId),
+    getBudgetRemaining(userId, monthlySummaryPromise.then((rows) => rows.at(-1).expense)),
   ]);
 
-  // Depends on currentMonthExpense above, so it can't join the batch.
-  const budgetRemaining = await getBudgetRemaining(userId, currentMonthExpense);
+  const currentMonthIncome = monthlySummary.at(-1).income;
+  const currentMonthExpense = monthlySummary.at(-1).expense;
+  const loanCashflow = summarizeLoanCashflow(loanRows);
+  const monthlyLoanCashflow = summarizeLoanCashflow(loanRows, { start: monthStart, end: monthEnd });
 
   const totalBalance = calculateAvailableMoney(totalIncome, totalExpense, cashflow, loanCashflow);
   const totalSavings = savingsSnapshot.totalSavings;

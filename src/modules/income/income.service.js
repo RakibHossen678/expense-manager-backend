@@ -99,16 +99,7 @@ const buildUserFilter = (userId, query) => ({
   $and: [buildIncomeListFilter(query), buildOwnerScope(userId)],
 });
 
-const getAll = async (userId, query) => {
-  const filter = buildUserFilter(userId, query);
-  const { page, limit, skip } = buildPagination(query);
-
-  const [items, totalCount] = await Promise.all([
-    Income.find(filter).sort({ year: -1, month: -1, createdAt: -1 }).skip(skip).limit(limit),
-    Income.countDocuments(filter),
-  ]);
-
-  const meta = buildPaginationMeta(totalCount, page, limit);
+const getMonthlyIncomeSummary = async (userId, query) => {
   const month = Number(query.month);
   const year = Number(query.year);
   if (month >= 1 && month <= 12 && Number.isInteger(year)) {
@@ -121,13 +112,28 @@ const getAll = async (userId, query) => {
       getLoanCashflow(userId, range),
     ]);
     const income = incomeRows[0]?.total || 0;
-    meta.monthlySummary = {
+    return {
       grossIncome: income,
       incomeAfterSavings: income - cashflow.deposits + cashflow.withdrawals,
       loanCashflow,
       availableMoney: calculateAvailableMoney(income, expenseRows[0]?.total || 0, cashflow, loanCashflow),
     };
   }
+  return null;
+};
+
+const getAll = async (userId, query) => {
+  const filter = buildUserFilter(userId, query);
+  const { page, limit, skip } = buildPagination(query);
+
+  const [items, totalCount, monthlySummary] = await Promise.all([
+    Income.find(filter).sort({ year: -1, month: -1, createdAt: -1 }).skip(skip).limit(limit),
+    Income.countDocuments(filter),
+    getMonthlyIncomeSummary(userId, query),
+  ]);
+
+  const meta = buildPaginationMeta(totalCount, page, limit);
+  if (monthlySummary) meta.monthlySummary = monthlySummary;
   return { items, meta };
 };
 

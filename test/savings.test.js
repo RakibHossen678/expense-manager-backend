@@ -16,6 +16,7 @@ import { Budget } from '../src/modules/budget/budget.model.js';
 import { incomeService } from '../src/modules/income/income.service.js';
 import { dashboardService } from '../src/modules/dashboard/dashboard.service.js';
 import { reportsService } from '../src/modules/reports/reports.service.js';
+import { budgetService } from '../src/modules/budget/budget.service.js';
 import { Loan } from '../src/modules/loan/loan.model.js';
 
 const userId = new mongoose.Types.ObjectId();
@@ -43,8 +44,8 @@ const matches = (doc, filter) => Object.entries(filter).every(([key, value]) => 
   if (key === '$and') return value.every((item) => matches(doc, item));
   if (key === '$or') return value.some((item) => matches(doc, item));
   if (key === '$expr') return evaluate(value, doc);
-  if (value && typeof value === 'object' && ('$gte' in value || '$lt' in value)) {
-    return (!('$gte' in value) || doc[key] >= value.$gte) && (!('$lt' in value) || doc[key] < value.$lt);
+  if (value && typeof value === 'object' && ('$gte' in value || '$gt' in value || '$lt' in value)) {
+    return (!('$gte' in value) || doc[key] >= value.$gte) && (!('$gt' in value) || doc[key] > value.$gt) && (!('$lt' in value) || doc[key] < value.$lt);
   }
   return equal(doc[key], value);
 });
@@ -91,7 +92,7 @@ beforeEach(() => {
       const rows = saved(Model).filter((doc) => matches(doc, pipeline[0].$match));
       const group = pipeline.find((stage) => stage.$group).$group;
       const resolve = (expr, doc) => {
-        if (expr === null) return null;
+        if (expr === null || typeof expr === 'number') return expr;
         if (typeof expr === 'string') return doc[expr.slice(1)];
         if ('$year' in expr) return new Date(resolve(expr.$year, doc)).getUTCFullYear();
         if ('$month' in expr) return new Date(resolve(expr.$month, doc)).getUTCMonth() + 1;
@@ -397,4 +398,78 @@ test('dashboard and report aggregates exclude ownerless and other-user records',
   assert.equal(reports.totalIncome, 1000);
   assert.equal(reports.totalExpense, 100);
   assert.equal(reports.transactionCount, 2);
+});
+
+
+test('budget spending uses one aggregate across months, categories and overall budgets', async () => {
+  seed(Budget, { category: null, amount: 1000, month: 12, year: 2026 });
+  seed(Budget, { category: 'Food', amount: 150, month: 12, year: 2026 });
+  seed(Budget, { category: 'Transport', amount: 100, month: 12, year: 2026 });
+  seed(Budget, { category: null, amount: 500, month: 11, year: 2026 });
+  seed(Expense, { title: 'December food', category: 'Food', amount: 200, date: '2026-12-01' });
+  seed(Expense, { title: 'December transport', category: 'Transport', amount: 50, date: '2026-12-31T23:59:59.999Z' });
+  seed(Expense, { title: 'November food', category: 'Food', amount: 75, date: '2026-11-01' });
+  seed(Expense, { title: 'Next month', category: 'Food', amount: 999, date: '2027-01-01' });
+  seed(Expense, { title: 'Private', category: 'Food', amount: 999, date: '2026-12-01', createdBy: otherUserId });
+  const budgets = await budgetService.getAll(userId, {});
+  assert.equal(Expense.aggregate.mock.callCount(), 1);
+  assert.equal(Budget.find.mock.callCount(), 1);
+  const overall = budgets.find((b) => b.month === 12 && b.category === null);
+  assert.equal(overall.spent, 250);
+  assert.equal(overall.remaining, 750);
+  assert.equal(budgets.find((b) => b.month === 11).spent, 75);
+  const food = budgets.find((b) => b.category === 'Food');
+  assert.equal(food.spent, 200);
+  assert.equal(food.progress, 100);
+  assert.equal(food.isExceeded, true);
+});
+
+test('indexed report ranges include boundary months and intermediate years', async () => {
+  for (const [year, month, amount] of [[2025, 11, 999], [2025, 12, 100], [2026, 2, 200], [2027, 1, 300], [2027, 2, 999]]) {
+    seed(Income, { title: 'Monthly salary', category: 'Salary', amount, year, month });
+  }
+  seed(Income, { title: 'Private', category: 'Salary', amount: 999, year: 2026, month: 2, createdBy: otherUserId });
+  const report = await reportsService.getSummary(userId, { preset: 'custom', startDate: '2025-12-15', endDate: '2027-01-15' });
+  assert.equal(report.totalIncome, 600);
+  assert.equal(report.incomeCount, 3);
+  assert.equal(report.expenseCount, 0);
+  assert.equal(Income.aggregate.mock.callCount(), 1);
+  assert.equal(Income.countDocuments.mock.callCount(), 0);
+  assert.equal(Expense.countDocuments.mock.callCount(), 0);
+});
+
+test('savings cards reuse the trend without extra totals queries', async () => {
+  const date = new Date();
+  seed(SavingsAccount, { name: 'Reserve', balance: 125 });
+  seed(Income, { title: 'Salary', category: 'Salary', amount: 1000, month: date.getUTCMonth() + 1, year: date.getUTCFullYear() });
+  seed(SavingsEntry, { account: new mongoose.Types.ObjectId(), type: 'deposit', amount: 150, date });
+  seed(SavingsEntry, { account: new mongoose.Types.ObjectId(), type: 'withdrawal', amount: 25, date });
+  const result = await getSavingsSummary(userId);
+  assert.equal(result.totalSavings, 125);
+  assert.equal(result.thisMonthSavings, 125);
+  assert.equal(result.monthlyAnalysis.grossIncome, 1000);
+  assert.equal(result.monthlyAnalysis.income, 875);
+  assert.equal(result.monthlyTrend.at(-1).amountSaved, result.thisMonthSavings);
+  assert.equal(SavingsAccount.aggregate.mock.callCount(), 0);
+  assert.equal(SavingsEntry.aggregate.mock.callCount(), 1);
+  assert.equal(Income.aggregate.mock.callCount(), 1);
+  assert.equal(Expense.aggregate.mock.callCount(), 1);
+  assert.equal(Loan.find.mock.callCount(), 1);
+});
+
+
+test('home reuses current-month trend, savings totals and loan records', async () => {
+  const date = new Date();
+  seed(Income, { title: 'Salary', category: 'Salary', amount: 1000, month: date.getUTCMonth() + 1, year: date.getUTCFullYear() });
+  seed(Expense, { title: 'Lunch', category: 'Food', amount: 100, date });
+  seed(Budget, { category: null, amount: 500, month: date.getUTCMonth() + 1, year: date.getUTCFullYear() });
+  const home = await dashboardService.getDashboardSummary(userId);
+  assert.equal(home.currentMonthIncome, 1000);
+  assert.equal(home.currentMonthExpense, 100);
+  assert.equal(home.currentMonthAvailableMoney, 900);
+  assert.equal(home.budgetRemaining.spent, 100);
+  assert.equal(home.budgetRemaining.remaining, 400);
+  assert.equal(Income.aggregate.mock.callCount(), 2, 'all-time and trend only');
+  assert.equal(SavingsEntry.aggregate.mock.callCount(), 2, 'all-time and monthly only');
+  assert.equal(Loan.find.mock.callCount(), 1, 'one read for all-time and monthly cash flow');
 });

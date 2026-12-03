@@ -55,6 +55,8 @@ const budgetSchema = new mongoose.Schema({
 // One budget per category (or overall, where category is null) per month
 budgetSchema.index({ createdBy: 1, category: 1, month: 1, year: 1 }, { unique: true });
 
+budgetSchema.index({ createdBy: 1, year: -1, month: -1, category: 1 });
+
 budgetSchema.plugin(baseModelPlugin);
 
 export const Budget = mongoose.model('Budget', budgetSchema);

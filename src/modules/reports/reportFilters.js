@@ -3,6 +3,22 @@ import { ApiError } from '../../errors/ApiError.js';
 
 const monthIndex = (date) => date.getUTCFullYear() * 12 + date.getUTCMonth();
 
+// Match stored year/month fields directly so MongoDB can use the owner/year/month index.
+export const buildIncomeMonthRange = ({ start, end }) => {
+  const last = new Date(end.getTime() - 1);
+  const firstYear = start.getUTCFullYear();
+  const lastYear = last.getUTCFullYear();
+  if (firstYear === lastYear) return {
+    year: firstYear,
+    month: mongoose.trusted({ $gte: start.getUTCMonth() + 1, $lt: last.getUTCMonth() + 2 }),
+  };
+  return { $or: [
+    { year: firstYear, month: mongoose.trusted({ $gte: start.getUTCMonth() + 1 }) },
+    { year: mongoose.trusted({ $gt: firstYear, $lt: lastYear }) },
+    { year: lastYear, month: mongoose.trusted({ $lt: last.getUTCMonth() + 2 }) },
+  ] };
+};
+
 export const getReportBounds = ({ preset = 'month', startDate, endDate, months }, now = new Date()) => {
   let start;
   let end;
@@ -37,10 +53,7 @@ export const buildReportMatches = (scope, options, range) => {
   const income = {
     ...scope,
     ...(options.incomeCategory ? { category: options.incomeCategory } : {}),
-    $expr: mongoose.trusted({ $and: [
-      { $gte: [{ $add: [{ $multiply: ['$year', 12] }, '$month'] }, monthIndex(range.start) + 1] },
-      { $lte: [{ $add: [{ $multiply: ['$year', 12] }, '$month'] }, monthIndex(lastDay) + 1] },
-    ] }),
+    ...buildIncomeMonthRange(range),
   };
   const expense = {
     ...scope,

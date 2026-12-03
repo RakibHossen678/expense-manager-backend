@@ -11,7 +11,7 @@ const buildOwnerScope = (userId) => ({
 });
 const categoryTotals = (Model, match) => Model.aggregate([
   { $match: match },
-  { $group: { _id: '$category', total: { $sum: '$amount' } } },
+  { $group: { _id: '$category', total: { $sum: '$amount' }, count: { $sum: 1 } } },
   { $sort: { total: -1 } },
 ]);
 const total = (rows) => rows.reduce((sum, row) => sum + row.total, 0);
@@ -20,14 +20,14 @@ const categories = (rows) => rows.map((row) => ({ category: row._id, total: row.
 const getSummary = async (userId, options = {}) => {
   const range = getReportBounds(options);
   const match = buildReportMatches(buildOwnerScope(userId), options, range);
-  const [incomeRows, expenseRows, incomeCount, expenseCount, cashflow, loanCashflow] = await Promise.all([
+  const [incomeRows, expenseRows, cashflow, loanCashflow] = await Promise.all([
     categoryTotals(Income, match.income),
     categoryTotals(Expense, match.expense),
-    Income.countDocuments(match.income),
-    Expense.countDocuments(match.expense),
     getSavingsCashflow(userId, range),
     getLoanCashflow(userId, range),
   ]);
+  const incomeCount = incomeRows.reduce((sum, row) => sum + row.count, 0);
+  const expenseCount = expenseRows.reduce((sum, row) => sum + row.count, 0);
   const totalIncome = total(incomeRows);
   const totalExpense = total(expenseRows);
   const expenseByCategory = categories(expenseRows);
