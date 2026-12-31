@@ -17,7 +17,7 @@ const normalizeError = (err) => {
     // infrastructure/connection error (thrown inside our async custom
     // category validator when the Category DB lookup fails), treat this as
     // an unexpected server error, not a client input error. A 400 here
-    // would confuse the user — their input might be perfectly valid.
+    // would confuse the user â€” their input might be perfectly valid.
     const hasInfrastructureFailure = Object.values(err.errors || {}).some(
       (ve) => ve.reason && !(ve.reason instanceof Error && ve.reason.name === 'ValidatorError')
     );
@@ -58,8 +58,11 @@ export const errorHandler = (err, req, res, next) => {
     console.error('Unexpected error:', err);
   }
 
+  if (normalized.retryAfterSeconds) res.set('Retry-After', String(normalized.retryAfterSeconds));
+  if (normalized.retryAfterSeconds) res.set('Retry-After', String(normalized.retryAfterSeconds));
   res.status(statusCode).json({
     success: false,
+    ...(normalized.retryAfterSeconds ? { retryAfterSeconds: normalized.retryAfterSeconds } : {}),
     message: isUnexpected ? 'Internal server error' : normalized.message,
     ...(normalized.details ? { errors: normalized.details } : {}),
     ...(env.NODE_ENV === 'development' && isUnexpected ? { stack: err.stack } : {}),

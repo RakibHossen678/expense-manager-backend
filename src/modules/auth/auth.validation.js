@@ -32,7 +32,7 @@ const nameField = body('name')
 
 export const authValidation = {
   register: [nameField, emailField, passwordField],
-  login: [emailField, passwordField],
+  login: [emailField, body('password').isString().isLength({ min: 1, max: 128 })],
   forgotPassword: [emailField],
   resetPassword: [emailField, otpField, passwordField, confirmPasswordField],
 };

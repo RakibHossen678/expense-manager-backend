@@ -1,5 +1,6 @@
 import { asyncHandler } from '../../helper/utils/asyncHandler.js';
 import { sendResponse } from '../../helper/utils/sendResponse.js';
+import { verifyWithCooldown } from './verificationCooldown.js';
 import { authService } from './auth.service.js';
 
 export const register = asyncHandler(async (req, res) => {
@@ -8,7 +9,7 @@ export const register = asyncHandler(async (req, res) => {
 });
 
 export const login = asyncHandler(async (req, res) => {
-  const result = await authService.login(req.body);
+  const result = await verifyWithCooldown('password', req.body.email, () => authService.login(req.body));
   sendResponse(res, 200, 'Signed in successfully', result);
 });
 
@@ -28,6 +29,6 @@ export const forgotPassword = asyncHandler(async (req, res) => {
 });
 
 export const resetPassword = asyncHandler(async (req, res) => {
-  await authService.resetPassword(req.body);
+  await verifyWithCooldown('otp', req.body.email, () => authService.resetPassword(req.body));
   sendResponse(res, 200, 'Password updated successfully');
 });
