@@ -32,6 +32,7 @@ export const requireAuth = async (req, res, next) => {
 
     req.user = {
       id: user._id.toString(),
+      publicId: user.publicId || user._id.toString(),
       email: user.email,
       name: user.name,
       tokenVersion: user.tokenVersion,

@@ -37,6 +37,7 @@ app.use(requestLogger);
 
 // Limit request cost before parsing small financial payloads.
 app.use('/api', apiRateLimiter);
+app.put('/api/vault', express.json({ limit: '710kb', inflate: false }));
 app.use(express.json({ limit: '32kb', inflate: false }));
 app.use(express.urlencoded({ extended: false, limit: '32kb', parameterLimit: 50, inflate: false }));
 

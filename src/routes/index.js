@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import vaultRoutes from '../modules/vault/vault.route.js';
 import categoryRoutes from '../modules/category/category.route.js';
 import dashboardRoutes from '../modules/dashboard/dashboard.route.js';
 import incomeRoutes from '../modules/income/income.route.js';
@@ -25,6 +26,7 @@ router.get('/health', (req, res) => {
 });
 
 router.use(requireAuth);
+router.use('/vault', vaultRoutes);
 router.use('/dashboard', dashboardRoutes);
 router.use('/income', incomeRoutes);
 router.use('/expense', expenseRoutes);
