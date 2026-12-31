@@ -53,15 +53,16 @@ const sumAmount = async (Model, userId, dateRange = null) => {
  * Returns the category with the highest total amount, or null if there are
  * no expense entries at all.
  */
-const getHighestExpenseCategory = async (userId) => {
-  const result = await Expense.aggregate([
+const getExpenseTotals = async (userId) => {
+  const rows = await Expense.aggregate([
     { $match: buildOwnerScope(userId) },
     { $group: { _id: '$category', total: { $sum: '$amount' } } },
     { $sort: { total: -1 } },
-    { $limit: 1 },
   ]);
-  if (result.length === 0) return null;
-  return { category: result[0]._id, total: result[0].total };
+  return {
+    totalExpense: rows.reduce((sum, row) => sum + row.total, 0),
+    highestExpenseCategory: rows.length ? { category: rows[0]._id, total: rows[0].total } : null,
+  };
 };
 
 /**
@@ -184,8 +185,7 @@ const getDashboardSummary = async (userId) => {
   const monthlySummaryPromise = getMonthlySummary(userId, 6);
   const [
     totalIncome,
-    totalExpense,
-    highestExpenseCategory,
+    { totalExpense, highestExpenseCategory },
     recentExpenses,
     recentIncome,
     monthlySummary,
@@ -196,8 +196,7 @@ const getDashboardSummary = async (userId) => {
     budgetRemaining,
   ] = await Promise.all([
     sumAmount(Income, userId),
-    sumAmount(Expense, userId),
-    getHighestExpenseCategory(userId),
+    getExpenseTotals(userId),
     Expense.find(buildOwnerScope(userId)).sort({ date: -1, createdAt: -1, _id: -1 }).limit(RECENT_LIMIT),
     Income.find(buildOwnerScope(userId)).sort({ createdAt: -1 }).limit(RECENT_LIMIT),
     monthlySummaryPromise,
